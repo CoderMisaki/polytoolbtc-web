@@ -1,11 +1,19 @@
 #!/usr/bin/env node
 /**
- * hyperliquid-sampler.mjs — PRODUCTION (lane 2, 30 Nov 2026)
+ * hyperliquid-sampler.mjs — PRODUCTION (lane 2, 30 Nov 2026; lane 1
+ * positions extension, 30 Nov 2026)
  *
  * Measures real Hyperliquid leverage + exact liquidation-price distributions
  * to calibrate the heatmap engine (src/engines/liquidationHeatmap.js).
- * Output: data/hyperliquid-leverage.json, per
- * scripts/hyperliquid-leverage-schema.md (schemaVersion 1).
+ * Outputs (both schemaVersion 1, written atomically from ONE fetch pass):
+ *   - data/hyperliquid-leverage.json — aggregates only
+ *     (scripts/hyperliquid-leverage-schema.md)
+ *   - data/hyperliquid-positions.json — REAL per-position liquidation
+ *     prices (top 12 coins by sampled notional) + 24 h band history
+ *     (scripts/hyperliquid-positions-schema.md)
+ * The two files share one discovery + clearinghouseState pass, so a
+ * positions run costs no extra wallet fetches — only a bounded
+ * openOrders stop-loss probe (default 200 wallets with positions).
  *
  * Pipeline:
  *   1. DISCOVERY — GET the static leaderboard file
@@ -16,24 +24,35 @@
  *      file is unreachable: recentTrades polling (bounded window).
  *   2. FETCH — clearinghouseState ONLY, per wallet (conc 3 default),
  *      20 s timeout, max 1 retry, then drop-and-count stragglers.
- *      NO openOrders in the cycle (stop-loss prevalence measured 0 in
- *      13,343 orders, lane 1; re-probe only as an occasional audit).
+ *      NO openOrders in the cycle for the leverage file (stop-loss
+ *      prevalence measured 0 in 13,343 orders, lane 1; re-probe only
+ *      as an occasional audit) — but a BOUNDED openOrders probe
+ *      (default 200 wallets with positions) feeds the positions
+ *      file's stopLoss block, so the probe stays fresh every cycle
+ *      without blowing the 10-min budget.
  *   3. AGGREGATE — leverage histogram (cross/isolated x value buckets,
  *      global + byCoin), liquidationPx in §5 relative distPct bands
- *      (1pp steps -30%..+30% + overflow), markPrices from allMids.
- *   4. WRITE — atomic (temp file + rename). A failed run exits non-zero
- *      WITHOUT touching the previous good file; the engine's staleness
- *      rule (schema §7) then applies naturally.
+ *      (1pp steps -30%..+30% + overflow), markPrices from allMids;
+ *      PLUS raw real positions (top 12 coins by sampled notional,
+ *      only positions with a finite liquidationPx) and a BTC
+ *      24 h band history (144 x 10-min entries) for the positions file.
+ *   4. WRITE — both outputs built fully in memory first, then atomic
+ *      (temp file + rename) each. A failed run exits non-zero
+ *      WITHOUT touching either previous good file; the engine's
+ *      staleness rule (schema §7) then applies naturally.
  *
  * No new dependencies — plain Node 18+ fetch. No wallet addresses, no
  * per-wallet data, no raw position lists in the output (aggregates only).
  *
  * Usage:
- *   node scripts/hyperliquid-sampler.mjs [--cap 1500] [--conc 3]
- *     [--out data/hyperliquid-leverage.json] [--method leaderboard|recentTrades]
- *     [--fallback-secs 120]
- * Env overrides: HL_CAP, HL_CONC, HL_OUT, HL_METHOD, HL_TIMEOUT_MS,
- *   HL_FALLBACK_SECS.
+ *   node scripts/hyperliquid-sampler.mjs [--cap 5000] [--conc 3]
+ *     [--out data/hyperliquid-leverage.json]
+ *     [--positions-out data/hyperliquid-positions.json] [--no-positions]
+ *     [--sl-probe-cap 200]
+ *     [--method leaderboard|recentTrades] [--fallback-secs 120]
+ * Env overrides: HL_CAP, HL_CONC, HL_OUT, HL_POSITIONS_OUT,
+ *   HL_SL_PROBE_CAP, HL_METHOD, HL_TIMEOUT_MS, HL_FALLBACK_SECS.
+ *   HL_POSITIONS_OUT="" (empty) disables the positions file.
  */
 
 import fs from 'node:fs';
@@ -76,6 +95,24 @@ function bandSortKey(key) {
   if (key === 'overflow-lo') return -31;
   if (key === 'overflow-hi') return 31;
   return Number(key);
+}
+
+// Round to 6 significant digits: trims the API's 10+ decimal tail
+// (e.g. liqPx "39688.2829595192" -> 39688.3) while keeping full relative
+// precision for low-price coins (0.04567 stays 0.04567 — a fixed 2dp
+// rounding would destroy it). Used for liqPx/entryPx in the positions file.
+function roundSig(x, sig = 6) {
+  if (!Number.isFinite(x) || x === 0) return x;
+  const m = Math.pow(10, sig - 1 - Math.floor(Math.log10(Math.abs(x))));
+  return Math.round(x * m) / m;
+}
+
+// History band key: integer floor(distPct), range -30..30;
+// below -> "-31", above -> "31" (positions-schema §3).
+function historyBandKey(distPct) {
+  if (distPct < -30) return '-31';
+  if (distPct > 30) return '31';
+  return String(Math.floor(distPct));
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -138,9 +175,11 @@ async function hlInfoRetry(payload, timeoutMs, stats) {
 function parseArgs(argv) {
   const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
   const o = {
-    cap: Number(env('HL_CAP', 1500)),
+    cap: Number(env('HL_CAP', 5000)),
     conc: Number(env('HL_CONC', 3)),
     out: env('HL_OUT', 'data/hyperliquid-leverage.json'),
+    positionsOut: env('HL_POSITIONS_OUT', 'data/hyperliquid-positions.json'),
+    slProbeCap: Number(env('HL_SL_PROBE_CAP', 200)),
     method: env('HL_METHOD', 'leaderboard'),
     timeoutMs: Number(env('HL_TIMEOUT_MS', 20000)),
     fallbackSecs: Number(env('HL_FALLBACK_SECS', 120)),
@@ -150,6 +189,9 @@ function parseArgs(argv) {
     if (a === '--cap') o.cap = Number(argv[++i]);
     else if (a === '--conc') o.conc = Number(argv[++i]);
     else if (a === '--out') o.out = argv[++i];
+    else if (a === '--positions-out') o.positionsOut = argv[++i];
+    else if (a === '--no-positions') o.positionsOut = '';
+    else if (a === '--sl-probe-cap') o.slProbeCap = Number(argv[++i]);
     else if (a === '--method') o.method = argv[++i];
     else if (a === '--fallback-secs') o.fallbackSecs = Number(argv[++i]);
   }
@@ -340,7 +382,7 @@ async function main() {
     if (!st || !Array.isArray(st.assetPositions)) continue;
     const positions = st.assetPositions.map((ap) => ap.position).filter(Boolean);
     if (positions.length > 0) {
-      withPos.push({ tier: sampled[i].tier, positions });
+      withPos.push({ tier: sampled[i].tier, address: sampled[i].address, positions });
       if (sampled[i].tier && stats.strata) {
         const s = stats.strata.find((x) => x.label === sampled[i].tier);
         if (s) s.withPositions++;
@@ -356,6 +398,16 @@ async function main() {
   const coinsSeen = new Set();
   let totalNotional = 0;
   let positionsTotal = 0;
+  // Raw positions for the positions file: only positions with a finite
+  // liquidationPx > 0 can liquidate at a defined price. Positions with
+  // liquidationPx null (common for low-leverage cross: ~40% in the
+  // 30 Nov probe) have no liquidation price and are EXCLUDED, counted
+  // in excludedNoLiqPx — the file documents the exclusion, it does not
+  // silently pretend those positions do not exist.
+  const rawPositions = {}; // coin -> {long: [...], short: [...]}
+  let positionsWithLiqPx = 0;
+  let excludedNoLiqPx = 0;
+  let excludedOther = 0; // no usable entryPx / szi / leverage
 
   for (const w of withPos) {
     for (const p of w.positions) {
@@ -388,12 +440,28 @@ async function main() {
           (szi > 0 ? c.long : c.short).push({ distPct, notionalUsd });
           c.notionalTotal += notionalUsd;
         }
+        // Raw position for the positions file (needs a usable entryPx
+        // and leverage too; mark is NOT required here — the entry
+        // carries liqPx/entryPx, the engine re-derives distPct).
+        if (Number.isFinite(entry) && entry > 0 && Number.isFinite(lv) && lv > 0) {
+          positionsWithLiqPx++;
+          const rp = rawPositions[p.coin] || (rawPositions[p.coin] = { long: [], short: [], notionalTotal: 0 });
+          (szi > 0 ? rp.long : rp.short).push({
+            liqPx: roundSig(liq), entryPx: roundSig(entry),
+            notionalUsd: +notionalUsd.toFixed(2), lev: lv, margin: type,
+          });
+          rp.notionalTotal += notionalUsd;
+        } else {
+          excludedOther++;
+        }
+      } else {
+        excludedNoLiqPx++;
       }
     }
   }
 
   // Guard: never replace a good file with a near-empty one. Thresholds are
-  // absolute in production (cap 1500) but scale down for small test caps.
+  // absolute in production (cap 5000) but scale down for small test caps.
   const minWalletsOk = Math.min(50, Math.max(1, Math.ceil(opts.cap * 0.5)));
   const minPositions = Math.min(50, Math.max(1, opts.cap));
   if (stats.fetch.walletsOk < minWalletsOk || positionsTotal < minPositions) {
@@ -489,6 +557,215 @@ async function main() {
     }
   }
 
+  // ---------- 3c. STOP-LOSS PROBE (bounded, in-cycle audit) ----------
+  // A full openOrders fetch over all wallets with positions does NOT fit
+  // the 10-min cycle at cap 5000 (~1,000 wallets x ~26 s/100 = ~4.3 min
+  // on top of ~5.2 min of clearinghouseState). Probe a bounded prefix
+  // (default 200 wallets with positions, ~1 min worst case) and record
+  // the coverage honestly (walletsProbed + probedAt). The LEVERAGE
+  // file's stopLoss stays zeros by design — the fresh probe lives here,
+  // in the positions file, so the leverage output stays byte-identical
+  // in shape to before.
+  // Probe counters are kept SEPARATE from `stats`: the leverage file's
+  // sample.rateLimitEvents/errors must keep their old meaning
+  // (clearinghouseState pass only) so its output stays identical in
+  // shape. The positions file's sample adds the probe counters on top.
+  const probeStats = { rateLimitEvents: 0, errors: 0 };
+  async function probeStopLoss() {
+    const empty = {
+      walletsWithTriggerOrders: 0, triggerOrdersTotal: 0,
+      stopLossOrders: 0, takeProfitOrders: 0, otherTriggerOrders: 0,
+      distanceBucketsPct: { '0-0.5%': 0, '0.5-1%': 0, '1-2%': 0, '2-5%': 0, '5-10%': 0, '10%+': 0 },
+      levels: [], walletsProbed: 0, ordersScanned: 0, probedAt: new Date().toISOString(),
+    };
+    if (!opts.slProbeCap || opts.slProbeCap <= 0) return empty;
+    const candidates = withPos.slice(0, opts.slProbeCap);
+    if (!candidates.length) return empty;
+    console.log(`[stoploss] probing openOrders x${candidates.length} wallets with positions ...`);
+    const t0 = Date.now();
+    const buckets = { '0-0.5%': 0, '0.5-1%': 0, '1-2%': 0, '2-5%': 0, '5-10%': 0, '10%+': 0 };
+    const bucketOf = (d) => (d < 0.5 ? '0-0.5%' : d < 1 ? '0.5-1%' : d < 2 ? '1-2%' : d < 5 ? '2-5%' : d < 10 ? '5-10%' : '10%+');
+    const res = { ...empty, distanceBucketsPct: buckets };
+    let probed = 0, scanned = 0, probeErrors = 0;
+    const walletsWithTriggers = new Set();
+    let qi = 0;
+    async function worker() {
+      while (qi < candidates.length) {
+        const w = candidates[qi++];
+        const r = await hlInfoRetry({ type: 'openOrders', user: w.address }, opts.timeoutMs, probeStats);
+        if (r.status !== 200 || !Array.isArray(r.json)) { probeErrors++; probeStats.errors++; continue; }
+        probed++;
+        const orders = r.json;
+        scanned += orders.length;
+        // Map coin -> open positions of this wallet (usually 1 per coin).
+        const posByCoin = {};
+        for (const p of w.positions) posByCoin[p.coin] = p;
+        for (const o of orders) {
+          const isTrigger = o.triggerPx != null || o.orderType === 'Trigger';
+          if (!isTrigger) continue;
+          res.triggerOrdersTotal++;
+          walletsWithTriggers.add(w.address);
+          const p = posByCoin[o.coin];
+          const triggerPx = Number(o.triggerPx);
+          const entryPx = p ? Number(p.entryPx) : NaN;
+          // Reduce-only order on the opposite side of the position:
+          // side 'A' (ask/sell) reduces a long, 'B' (bid/buy) a short.
+          const opposite = p && ((Number(p.szi) > 0 && o.side === 'A') || (Number(p.szi) < 0 && o.side === 'B'));
+          const reduceOnly = o.reduceOnly === true;
+          if (p && opposite && reduceOnly && Number.isFinite(triggerPx) && Number.isFinite(entryPx) && entryPx > 0) {
+            const isLong = Number(p.szi) > 0;
+            const distPct = Math.abs(triggerPx - entryPx) / entryPx * 100;
+            // SL: trigger between entry and the liquidation side.
+            // TP: trigger on the profit side.
+            const isSL = isLong ? triggerPx < entryPx : triggerPx > entryPx;
+            if (isSL) res.stopLossOrders++; else res.takeProfitOrders++;
+            buckets[bucketOf(distPct)]++;
+            if (res.levels.length < 200) {
+              res.levels.push({ coin: o.coin, triggerPx: roundSig(triggerPx), entryPx: roundSig(entryPx), distancePct: +distPct.toFixed(2) });
+            }
+          } else {
+            res.otherTriggerOrders++;
+          }
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, worker));
+    res.walletsWithTriggerOrders = walletsWithTriggers.size;
+    res.walletsProbed = probed;
+    res.ordersScanned = scanned;
+    res.probedAt = new Date().toISOString();
+    console.log(`[stoploss] probed=${probed}/${candidates.length} orders=${scanned} ` +
+      `triggers=${res.triggerOrdersTotal} SL=${res.stopLossOrders} TP=${res.takeProfitOrders} ` +
+      `other=${res.otherTriggerOrders} errors=${probeErrors} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    return res;
+  }
+
+  // ---------- 3d. POSITIONS OUTPUT (schema: hyperliquid-positions-schema.md) ----------
+  function buildPositionsOutput(stopLoss, generatedAt) {
+    // Top 12 coins by sampled with-liq notional (BTC/ETH/SOL always if
+    // present), same forced-inclusion trim as the leverage file — but
+    // WITHOUT its >=20 thin-sample guard: a real position is a real
+    // position, even on a thin coin.
+    const rankedPos = Object.entries(rawPositions)
+      .sort((a, b) => b[1].notionalTotal - a[1].notionalTotal)
+      .map(([coin]) => coin);
+    const topPos = new Set(rankedPos.slice(0, 12));
+    for (const c of ['BTC', 'ETH', 'SOL']) if (rawPositions[c]) topPos.add(c);
+    let posCoins = [...topPos];
+    if (posCoins.length > 12) {
+      const forced = ['BTC', 'ETH', 'SOL'].filter((c) => rawPositions[c]);
+      const rest = rankedPos.filter((c) => !forced.includes(c)).slice(0, 12 - forced.length);
+      posCoins = [...forced, ...rest];
+    }
+    const positions = {};
+    const posMarkPrices = {};
+    let mergedGroups = 0;
+    for (const coin of posCoins) {
+      const mark = markOf(coin);
+      if (mark == null) continue; // engine cannot place liqPx without a mark
+      posMarkPrices[coin] = mark;
+      positions[coin] = {};
+      for (const side of ['long', 'short']) {
+        // Merge entries with IDENTICAL (liqPx, margin, lev): same
+        // liquidation price + same leverage + same margin = same risk
+        // point; sum notional, entryPx = notional-weighted mean.
+        // (Exact liqPx duplicates are rare; this is a size safety valve,
+        // not a lossy bucketing — nothing is bucketed by range.)
+        const groups = new Map();
+        for (const e of rawPositions[coin][side]) {
+          const k = `${e.liqPx}|${e.margin}|${e.lev}`;
+          const g = groups.get(k);
+          if (g) {
+            g._wEntry += e.entryPx * e.notionalUsd;
+            g.notionalUsd += e.notionalUsd;
+            mergedGroups++;
+          } else {
+            groups.set(k, { ...e, _wEntry: e.entryPx * e.notionalUsd });
+          }
+        }
+        positions[coin][side] = [...groups.values()]
+          .map((g) => ({
+            liqPx: g.liqPx,
+            entryPx: roundSig(g._wEntry / g.notionalUsd),
+            notionalUsd: +g.notionalUsd.toFixed(2),
+            lev: g.lev,
+            margin: g.margin,
+          }))
+          .sort((a, b) => a.liqPx - b.liqPx);
+      }
+    }
+
+    // History: BTC only (ETH/SOL optional per contract, omitted for
+    // size — see schema §4). Read the previous file if present and
+    // same schemaVersion, append this cycle, trim to last 144.
+    let history = [];
+    if (opts.positionsOut) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(path.resolve(opts.positionsOut), 'utf8'));
+        if (prev && prev.schemaVersion === 1 && Array.isArray(prev.history)) {
+          history = prev.history.filter((e) => e && Number.isFinite(e.t)).sort((a, b) => a.t - b.t);
+        }
+      } catch { /* no previous file / unreadable: start fresh */ }
+    }
+    const btcMark = markOf('BTC');
+    if (btcMark != null && rawPositions.BTC) {
+      const entry = { t: Math.floor(Date.now() / 1000), markPx: btcMark, long: {}, short: {} };
+      for (const side of ['long', 'short']) {
+        for (const e of rawPositions.BTC[side]) {
+          const k = historyBandKey((e.liqPx - btcMark) / btcMark * 100);
+          entry[side][k] = +((entry[side][k] || 0) + e.notionalUsd).toFixed(2);
+        }
+      }
+      history = history.filter((e) => e.t !== entry.t);
+      history.push(entry);
+      history = history.slice(-144);
+    }
+
+    const sampleBlock = {
+      discoveredAddresses: stats.discoveredAddresses,
+      sampledWallets: sampled.length,
+      walletsOk: stats.fetch.walletsOk,
+      walletsWithPositions: stats.fetch.walletsWithPositions,
+      walletsWithPositionsPct: stats.fetch.walletsOk
+        ? +(100 * stats.fetch.walletsWithPositions / stats.fetch.walletsOk).toFixed(1) : 0,
+      positionsTotal,
+      positionsWithLiqPx,
+      positionsExcludedNoLiqPx: excludedNoLiqPx,
+      positionsExcludedOther: excludedOther,
+      totalNotionalUsd: +totalNotional.toFixed(2),
+      coins: [...coinsSeen].sort(),
+      discoveryWindowSecs: stats.discoveryWindowSecs,
+      ...(stats.leaderboardRows != null ? { leaderboardRows: stats.leaderboardRows } : {}),
+      ...(stats.leaderboardDownloadSecs != null ? { leaderboardDownloadSecs: stats.leaderboardDownloadSecs } : {}),
+      ...(stats.strata ? { strata: stats.strata } : {}),
+      rateLimitEvents: stats.rateLimitEvents + probeStats.rateLimitEvents,
+      errors: stats.errors + probeStats.errors,
+      elapsedSecs,
+      fetchSecondsPer100Wallets: fetchPer100,
+    };
+    return {
+      schemaVersion: 1,
+      generatedAt,
+      source: 'hyperliquid-api',
+      method,
+      sample: sampleBlock,
+      markPrices: posMarkPrices,
+      positions,
+      history,
+      stopLoss,
+      coverage: {
+        minWalletsWithPositions: 100,
+        minPositions: 500,
+        maxAgeSecs: 1800,
+        stale: false,
+      },
+    };
+  }
+
+  // Probe runs BEFORE elapsedSecs is frozen, so the sample's elapsed
+  // time covers the whole job including the probe.
+  const stopLossFresh = opts.positionsOut ? await probeStopLoss() : null;
+
   const elapsedSecs = +((Date.now() - new Date(startedAt).getTime()) / 1000).toFixed(1);
   const output = {
     schemaVersion: 1,
@@ -547,13 +824,36 @@ async function main() {
     },
   };
 
-  // ---------- 4. ATOMIC WRITE ----------
+  // ---------- 4. BUILD POSITIONS OUTPUT BEFORE ANY WRITE ----------
+  // Both outputs are built fully in memory first: a failure here exits
+  // non-zero WITHOUT touching either previous good file.
+  let positionsOutput = null;
+  if (opts.positionsOut && stopLossFresh) {
+    positionsOutput = buildPositionsOutput(stopLossFresh, output.generatedAt);
+  }
+
+  // ---------- 5. ATOMIC WRITES (leverage first, then positions) ----------
   const outPath = path.resolve(opts.out);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const tmpPath = `${outPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmpPath, JSON.stringify(output, null, 2));
   fs.renameSync(tmpPath, outPath);
   console.log(`\n[wrote] ${outPath} (${(fs.statSync(outPath).size / 1024).toFixed(1)} KB)`);
+  if (positionsOutput) {
+    // Compact JSON for the positions file: raw position lists are the
+    // bulk of the bytes; pretty-printing would ~double the size.
+    // (Positions file target < 300 KB — see positions-schema §4.)
+    const posPath = path.resolve(opts.positionsOut);
+    fs.mkdirSync(path.dirname(posPath), { recursive: true });
+    const posTmp = `${posPath}.tmp.${process.pid}`;
+    fs.writeFileSync(posTmp, JSON.stringify(positionsOutput));
+    fs.renameSync(posTmp, posPath);
+    const posCoins = Object.keys(positionsOutput.positions);
+    const posEntries = posCoins.reduce((n, c) =>
+      n + positionsOutput.positions[c].long.length + positionsOutput.positions[c].short.length, 0);
+    console.log(`[wrote] ${posPath} (${(fs.statSync(posPath).size / 1024).toFixed(1)} KB, ` +
+      `${posEntries} positions in ${posCoins.length} coins, history ${positionsOutput.history.length} entries)`);
+  }
   console.log(JSON.stringify({
     method, sampled: sampled.length, walletsOk: stats.fetch.walletsOk,
     withPositions: stats.fetch.walletsWithPositions,

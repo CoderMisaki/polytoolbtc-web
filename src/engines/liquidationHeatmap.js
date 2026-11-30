@@ -1,143 +1,102 @@
-/* src/engines/liquidationHeatmap.js — Peta Panas Likuidasi (estimasi) di chart.
+/* src/engines/liquidationHeatmap.js — Peta Panas Likuidasi (Hyperliquid-only)
+ * di chart.
  *
  * Meniru tampilan Coinglass "Peta Panas Likuidasi" (candles + heatmap di
- * belakangnya, callout klaster long/short maks) dengan data PUBLIK GRATIS —
- * TANPA API Coinglass (heatmap-nya hanya ada di plan Professional $879/bln).
+ * belakangnya, callout klaster long/short maks) — TAPI isinya POSISI NYATA
+ * Hyperliquid, bukan model. Sejak pivot HL-only (30 Nov 2026, lane 2):
+ * model multi-venue lama DIHAPUS TOTAL (lihat "YANG DIHAPUS" di bawah).
  *
- * MODEL (asumsi — dibaca sebelum memakai angka ini untuk trading):
- *   - Sumber OI (agregasi multi-venue, 30 Nov 2026): Binance, Bybit, OKX,
- *     Bitget, HTX — masing-masing di-fetch paralel; venue yang gagal
- *     (geoblock/WAF/timeout) dilewati diam-diam dan TIDAK merusak chart.
- *     Yang tampil di legend/source line HANYA venue yang benar-benar
- *     berkontribusi (lihat S.venues / getState().venues — lane UI yang
- *     me-render). Hyperliquid untuk garis likuidasi PASTI wallet bandar
- *     (data asli, bukan estimasi).
- *   - Venue yang DIPERIKSA tapi TIDAK masuk agregasi (tidak ada endpoint
- *     OI-history publik tanpa key, atau hanya OI saat ini):
- *     Gate (endpoint OI minta KEY+SIGN — butuh API key), BingX (history
- *     minta X-BX-APIKEY valid), MEXC (403 Akamai direct + SOCKS NL),
- *     KuCoin / Aster / Hyperliquid / Lighter / Deribit / Bitfinex /
- *     Kraken / WhiteBIT / Crypto.com (OI saat ini saja, tanpa history),
- *     Bitunix / LBank (tidak ada endpoint OI publik yang usable),
- *     Hotcoin (tidak terjangkau dari VM, direct + SOCKS).
- *     Detail verifikasi per venue ada di laporan lane A (2026-11-30).
- *   - Jendela 24 jam, bucket 15 menit (96 bucket), 48 level harga.
- *   - Entri diinferensi: bila open interest (OI) NAIK sebesar dOI saat harga
- *     di level P, dianggap ada posisi baru masuk di dekat P (harga entry =
- *     close bucket itu). Sisi long/short dibagi pakai rasio long/short.
- *     dOI dihitung dari OI TERAGREGASI (jumlah semua venue yang merespons).
- *   - STANDING OI (posisi lama, dibuka sebelum jendela 24 jam — sumber
- *     undercount terbesar vs Coinglass): total OI agregasi pada AWAL
- *     jendela (stok posisi yang masih terbuka saat itu) didistribusikan
- *     ke level harga mengikuti histogram close candle 7 hari terakhir
- *     (bobot volume; fallback candle 24 jam bila fetch 7 hari gagal),
- *     lalu dipetakan ke harga likuidasi lewat LEVERAGE_MIX yang sama dan
- *     dimasukkan sebagai sel bucket 0 (terbentuk di awal jendela, jadi
- *     sweep expiry berlaku penuh atasnya: posisi yang level likuidasinya
- *     sudah dilewati harga 24 jam terakhir ikut tersapu). ASUMSI: entri
- *     posisi lama tersebar mengikuti tempat harga paling banyak
- *     diperdagangkan — ini perkiraan, BUKAN data posisi nyata; semua
- *     angka turunan tetap dilabeli "estimasi". Stok awal + arus dOI 24 jam
- *     = tidak double-counting (stok = posisi saat jendela dibuka, arus =
- *     posisi baru setelah itu).
- *   - Distribusi leverage (ASUMSI BAWAAN — tidak ada sumber publik yang
- *     merilis distribusi leverage semua trader):
- *         5x:15%  10x:30%  20x:30%  50x:20%  100x:5%
- *     Sejak lane 3 (30 Nov 2026) mix ini HANYA fallback. Bila file
- *     data/hyperliquid-leverage.json segar (< 30 menit) dan memadai
- *     (>= 100 wallet berposisi, >= 500 posisi), engine memakai mix
- *     TERUKUR dari sampel Hyperliquid (leverageBucketsToMix — bucket
- *     1-2x…100+x, representasi tepi-bawah bucket; lihat fungsi itu
- *     untuk validasi median/mean). Sampel produksi pertama (30 Nov 2026,
- *     leaderboard-stratified, n=1.380 posisi, 295 wallet berposisi):
- *     median global 10x, mean 10,26x; BTC byCoin (n=129) median 20x,
- *     mean 23,11x, 40x:34,9% — dan TIDAK ADA posisi di atas 50x di
- *     sampel mana pun. Mix asumsi lama melebih-lebihkan leverage tinggi
- *     (25% bobot di 50-100x) dan salah menaruh bobot BTC (30% di 20x
- *     vs 34,9% nyata di 40x).
- *     KEPUTUSAN SKEW (lane 3): mix sampel dipakai untuk SEMUA venue,
- *     bukan Hyperliquid saja. Alasannya: OI diagregasi multi-venue dan
- *     porsi Hyperliquid per venue tidak diketahui (HL bahkan tidak
- *     punya endpoint OI-history publik), jadi mix tidak bisa dipecah
- *     per venue. Konsekuensinya: bila trader Binance/Bybit memakai
- *     leverage lebih tinggi dari trader HL, klaster model duduk
- *     TERLALU JAUH dari harga (leverage rendah = likuidasi lebih
- *     jauh dari entry), dan sebaliknya. Ini DILABELI di legend
- *     ("Leverage: data Hyperliquid…") dan di tooltip Model 1 — bukan
- *     disembunyikan. Sampelnya sendiri bias: discovery recentTrades
- *     over-sampling wallet hiperaktif (89,5% berposisi, 12,1 posisi
- *     per wallet — teritori MM/grid-bot, bukan ritel); sampel produksi
- *     (leaderboard-stratified) akan berbeda — itu fitur, bukan regresi.
- *     Metode sampel dicatat di file data (field `method`) dan tampil
- *     di legend.
- *   - STOP-LOSS: TIDAK ADA lapisan stop-loss. Sampel 30 Nov 2026
- *     menemukan 0 trigger order di 13.343 open order (179 wallet) —
- *     dan file produksi pertama (leaderboard-stratified, 1.500 wallet)
- *     juga mencatat stopLossOrders: 0 — stop-loss praktis tidak ada di
- *     populasi ini — dan schema §6
- *     merekomendasikan openOrders TIDAK di-fetch di siklus produksi
- *     (~26 dtk/100 wallet untuk ~nol sinyal). Lapisan SL yang kosong
- *     hanya jadi clutter + toggle mati yang membingungkan, jadi layer
- *     ini sengaja TIDAK dibuat; legend mencatat "Stop-loss: 0 order
- *     di sampel (tidak digambar)" saat data leverage live. Bila suatu
- *     saat stopLossOrders > 0 di file data, keputusan ini perlu
- *     ditinjau ulang (lihat laporan lane 3).
- *   - Likuidasi TERVERIFIKASI (overlay): bila file data segar dan
- *     memadai, band liquidationPx koin chart (distPct relatif thd
- *     markPrices saat generate; file fixture lama memakai band $ absolut
- *     — keduanya dibaca) digambar sebagai wajik kecil di tepi kanan
- *     plot (maks 8 band terkuat) — BUKAN dicampur ke grid model, supaya
- *     tidak double-counting. Sampel tipis (< ambang coverage) → mix
- *     sampel tetap dipakai, tapi overlay liqPx TIDAK digambar.
- *   - Harga likuidasi long  = P * (1 - 1/L + mm), short = P * (1 + 1/L - mm),
- *     mm = maintenance margin 0,5%. Cross margin, tanpa biaya/funding.
- *   - Kenaikan OI saja yang dihitung; PENURUNAN OI (posisi tutup) diabaikan —
- *     penyederhanaan yang diketahui: klaster lama tidak "dihapus" saat
- *     posisinya sudah tutup. Intensitas = model output, BUKAN jumlah dolar
- *     likuidasi yang pasti terjadi (sama seperti peringatan Coinglass).
- *   - RENDER: hanya sel band atas yang digambar (ambang adaptif, mulai 85%
- *     intensitas log — sel kecil di bawah ambang dibuang supaya heatmap
- *     terbaca sebagai beberapa blok tebal, bukan confetti).
- *   - SWEEP EXPIRY: sel yang levelnya sudah dilewati harga setelah terbentuk
- *     dianggap sudah terlikuidasi dan dihapus dari grid (sweepGrid);
- *     callout klaster maks dihitung ulang dari sel yang tersisa.
- *   - Angka turunan SELALU dilabeli "estimasi" di UI; yang dilabeli data asli
- *     hanya: harga likuidasi wallet Hyperliquid (liquidationPx) dan event
- *     likuidasi nyata dari stream forceOrder.
+ * MODEL BARU (data nyata — dibaca sebelum memakai angka ini untuk trading):
+ *   - Sumber SATU-SATUNYA: data/hyperliquid-positions.json (schemaVersion 1),
+ *     ditulis GitHub Actions tiap 10 menit dari clearinghouseState
+ *     Hyperliquid: sampel wallet (leaderboard-stratified, 5.000 wallet
+ *     per siklus 10 menit),
+ *     TANPA alamat wallet. Top 12 koin by sampled notional (BTC/ETH/SOL
+ *     selalu bila ada).
+ *   - Grid: tiap posisi nyata -> level likuidasinya = liquidationPx dari
+ *     API (TANPA rumus leverage, TANPA mix, TANPA inferensi dOI). $ per
+ *     level = jumlah notionalUsd posisi nyata yang liqPx-nya jatuh di
+ *     level itu. Long/short dari side posisi nyata.
+ *   - Sumbu waktu: history (1 kolom per entri 10 menit, 144 entri terakhir
+ *     = 24 jam); harga band di entri E = E.markPx*(1+band/100) dipetakan
+ *     ke level yang memuatnya. Kolom paling kanan = snapshot positions
+ *     saat ini. Bila history < 2 entri: kolom snapshot saja + label jujur.
+ *   - Jendela harga grid: mark saat ini ±35% (48 level) — mencakup semua
+ *     band histori (±31%) + margin. Posisi yang liqPx-nya di luar jendela
+ *     (mis. liqPx ekstrem / posisi 1x) TIDAK digambar; jumlahnya dicatat
+ *     di grid.dropped (diagnostik, bukan angka yang disembunyikan di grid).
+ *   - Klaster maks: level long terkuat di BAWAH harga dan level short
+ *     terkuat di ATAS harga — DIBATASI ke rentang harga yang sedang
+ *     terlihat di chart (fallback ±5%), supaya pill callout selalu duduk
+ *     di garisnya yang terlihat, bukan di tepi plot. Nilai klaster =
+ *     nilai KOLOM TERKUAT per level (mode 'max'), BUKAN jumlah semua
+ *     kolom: kolom histori adalah stok posisi yang sama yang bertahan
+ *     antar entri — menjumlahkannya menghitung satu posisi berkali-kali
+ *     (posisi yang terbuka 2 jam muncul di ~12 entri; penjumlahan
+ *     menggelembungkan klaster ~10x di atas $ at risk sebenarnya).
+ *     Mode 'sum' lama hanya benar untuk grid arus (dOI), yang tiap
+ *     bucket-nya aliran berbeda.
+ *   - SWEEP EXPIRY: sel yang levelnya sudah dilewati harga setelah
+ *     terbentuk dianggap sudah terlikuidasi dan dihapus dari grid
+ *     (sweepGrid); callout klaster maks dihitung ulang dari sel tersisa.
+ *     Berlaku juga untuk kolom histori: posisi yang tercatat di entri E
+ *     dan levelnya tersentuh setelah E dianggap sudah terlikuidasi.
+ *   - STOP-LOSS: TIDAK ADA lapisan stop-loss. Sampel menemukan 0 trigger
+ *     order di 13.343 open order (179 wallet, 30 Nov 2026); re-probe
+ *     30 Nov 2026 (pivot HL-only) juga 0 trigger di 1.165 open order
+ *     (141 wallet). File produksi juga mencatat stopLossOrders: 0. Legend mencatat
+ *     "Stop-loss: 0 order di sampel (tidak digambar)". Bila suatu saat
+ *     stopLossOrders > 0 di file data, keputusan ini perlu ditinjau ulang.
+ *   - Garis likuidasi wallet bandar (19 wallet bernama, refresh 60 dtk
+ *     dari clearinghouseState) BUKAN bagian sampel — dipertahankan apa
+ *     adanya (chips + garis cyan). Event likuidasi nyata dari stream
+ *     forceOrder Binance (titik di chart) juga dipertahankan sebagai
+ *     overlay event nyata, bukan input grid.
  *
- * VALIDASI: estimator ini di-backtest di scripts/liquidation-backtest.mjs
- * terhadap tape likuidasi nyata (OKX, 24 jam terakhir — batas tape publik).
- * Lihat hasil di scripts/liquidation-backtest-result.json sebelum percaya
- * angka klasternya. Hasil 30 Nov 2026 (Bybit 7 hari + tape OKX ~21 jam):
- *   tape OKX (likuidasi nyata, n=31): model hit 45,2% vs baseline acak
- *   28,6%, median err $76 (0,13%). Proxy OI-drop 7 hari (n=348): model
- *   18,4% vs baseline 19,7% (ambang $30 jt) — TIDAK lebih baik dari acak.
- *   Kesimpulan jujur: estimator BELUM TERBUKTI lebih baik dari level acak
- *   dalam memprediksi klaster likuidasi. Heatmap memvisualisasikan ESTIMASI
- *   $ at risk, BUKAN prediksi likuidasi.
+ * YANG DIHAPUS (pivot HL-only, 30 Nov 2026 — lane 2):
+ *   - buildIntensityGrid lama (inferensi dOI), LEVERAGE_MIX bawaan,
+ *     leverageBucketsToMix, parseHlLeverageData, hlMixForCoin,
+ *     hlLiqBands (wajik band likuidasi di tepi kanan — kini REDUNDAN:
+ *     grid ISINYA posisi nyata yang sama, jadi wajik hanya akan
+ *     menggandakan data yang sama di tempat yang sama), mergeOiSeries,
+ *     fetchOiHistory + 5 fetcher venue (Binance/Bybit/OKX/Bitget/HTX),
+ *     fetchLsRatio (rasio top trader), fetchCandles7d (histogram
+ *     standing OI), standing OI, fetchDepthBand (order book ±2% Binance/
+ *     Bybit, statistik legend saja). Fetch yang TETAP: candle 15m
+ *     (Binance -> Bybit, sumbu harga + jalur sweep), mark/harga live
+ *     dari AppState, clearinghouseState Hyperliquid (garis bandar),
+ *     dan file data/hyperliquid-positions.json.
+ *   - Perkakas kalibrasi model lama (scripts/liquidation-backtest.mjs,
+ *     scripts/calibration/*, scripts/engine-variant.mjs) memanggil
+ *     export yang sudah dihapus — kini usang dan TIDAK diperbarui
+ *     (di luar scope lane ini).
  *
- * LANE 3 (30 Nov 2026, mix leverage terukur — lihat
- * scripts/calibration/lane3-notes.md): mix sampel Hyperliquid PRODUKSI
- * (file 13:29 UTC, leaderboard-stratified, 295 wallet / 1.380 posisi)
- * vs mix asumsi, pada data beku YANG SAMA. Dua varian sampel:
- *   global (median 10x): tape OKX 14/31 (45,2%, medErr $85) vs asumsi
- *   14/34 (41,2%, medErr $76); proxy $30 jt 60/380 (15,8%) vs 65/353
- *   (18,4%).
- *   BTC byCoin (median 20x, 40x:34,9% — yang dipakai chart BTC):
- *   tape 14/32 (43,8%, medErr $76); proxy $30 jt 74/380 (19,5%) vs
- *   65/353 (18,4%).
- *   Jumlah hit tape IDENTIK (14) di semua run — selisih hit-rate hanya
- *   dari prediksi yang lebih sedikit, bukan hit tambahan; proxy memberi
- *   sinyal campuran (BTC +1,1pp, global −2,6pp). Jadi: backtest TIDAK
- *   menunjukkan perbaikan yang jelas — mix sampel diadopsi karena ia
- *   PENGUKURAN (menggantikan asumsi yang terbukti salah), BUKAN karena
- *   backtest membaik. Bar adopsi kalibrasi lama (+5pp DAN +3 hit) TIDAK
- *   terpenuhi varian mana pun. n tape 30-34 terlalu kecil untuk klaim
- *   apa pun; angka ini dicatat apa adanya.
+ * KEJUJURAN (label di UI):
+ *   - Angka grid = dolar posisi SAMPEL Hyperliquid yang terlikuidasi di
+ *     level itu — NYATA untuk sampelnya, BUKAN sensus seluruh
+ *     Hyperliquid dan BUKAN seluruh market BTC. Legend menulis
+ *     "Angka = porsi Hyperliquid saja, bukan seluruh market BTC" +
+ *     ukuran sampel + jam update.
+ *   - Sampel = populasi yang diukur file itu (field `method`:
+ *     leaderboard-stratified / recentTrades-discovery); metode lain =
+ *     populasi lain. Grid HANYA mencakup posisi YANG PUNYA liquidationPx:
+ *     posisi tanpa liquidationPx dieksklusi sampler dari array positions
+ *     (file 30 Nov 2026: 83 dari 199 posisi, 41,7%) — angkanya ditulis
+ *     di legend bila file melaporkannya (field
+ *     sample.positionsExcludedNoLiqPx).
+ *   - File basi (> 30 mnt) / tipis (< 100 wallet berposisi atau
+ *     < 500 posisi) / hilang / rusak, atau koin tak ter-cover file:
+ *     TIDAK ADA grid — tampil state jujur "data tidak tersedia / basi".
+ *     TIDAK ada fallback ke model lama (model lama sudah tidak ada).
+ *
+ * RENDER: hanya sel band atas yang digambar (ambang adaptif, mulai 85%
+ *   intensitas log — sel kecil di bawah ambang dibuang supaya heatmap
+ *   terbaca sebagai beberapa blok tebal, bukan confetti).
  *
  * UMD: window.LiquidationHeatmap di browser, module.exports di Node
- * (inti murni — buildIntensityGrid/topClusters — dipakai backtest).
+ * (inti murni — buildHlGrid/topClusters/sweepGrid — dipakai tes Node).
  */
+
 (function (root, factory) {
     var api = factory(root);
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -147,15 +106,7 @@
 
     /* ============================ INTI MURNI ============================ */
 
-    // Distribusi leverage (ASUMSI — lihat header). Bobot harus berjumlah 1.
-    var LEVERAGE_MIX = [
-        { lev: 5, w: 0.15 },
-        { lev: 10, w: 0.30 },
-        { lev: 20, w: 0.30 },
-        { lev: 50, w: 0.20 },
-        { lev: 100, w: 0.05 }
-    ];
-    var MAINTENANCE_MARGIN = 0.005; // 0,5%
+    // Jendela candle 15m untuk sumbu waktu chart + jalur sweep (24 jam).
     var BUCKETS_24H = 96;            // 24 jam / 15 menit
     var PRICE_LEVELS = 48;            // level harga di grid
     var BUCKET_MS = 15 * 60 * 1000;
@@ -165,148 +116,194 @@
         return Number.isFinite(n) ? n : (dflt || 0);
     }
 
-    /**
-     * Harga likuidasi sebuah posisi. `side`: 'long' | 'short'.
-     * Cross margin, tak ada funding/biaya. mm = maintenance margin.
-     */
-    function liquidationPrice(entry, lev, side, mm) {
-        if (!(entry > 0) || !(lev > 0)) return NaN;
-        var m = (mm == null) ? MAINTENANCE_MARGIN : mm;
-        if (side === 'short') return entry * (1 + 1 / lev - m);
-        return entry * (1 - 1 / lev + m);
-    }
+    /* ============ DATA POSISI NYATA (Hyperliquid, HL-only) ============ */
+    /* File: data/hyperliquid-positions.json (schemaVersion 1), ditulis
+     * GitHub Actions tiap 10 menit (lane 1) dari clearinghouseState
+     * Hyperliquid — TANPA alamat wallet, TANPA data per-wallet.
+     *   positions[coin] = { long: [{liqPx, entryPx, notionalUsd, lev,
+     *     margin}], short: [...] } — posisi NYATA, top 12 koin by sampled
+     *     notional (BTC/ETH/SOL selalu bila ada).
+     *   history[coin] = [{t, markPx, long: {band: notionalUsd},
+     *     short: {...}}] — 144 entri terakhir (24 jam @ 10 mnt); band =
+     *     integer floor(distPct), distPct = (liqPx-markPx)/markPx*100,
+     *     range -30..30, overflow "-31"/"31". Siklus hilang = entri absen
+     *     (jangan interpolasi).
+     * Grid TIDAK memakai rumus leverage, TIDAK memakai mix, TIDAK memakai
+     * inferensi dOI: tiap posisi -> level likuidasinya = liquidationPx
+     * dari API; $ per level = jumlah notionalUsd posisi nyata yang
+     * liqPx-nya jatuh di level itu. */
 
-    /* ============ DATA LEVERAGE TERUKUR (Hyperliquid, lane 3) ============ */
-    /* Schema file: scripts/hyperliquid-leverage-schema.md. File produksi
-     * data/hyperliquid-leverage.json ditulis Actions tiap 10 menit (lane 2);
-     * engine TIDAK PERNAH gagal total bila file itu hilang/basi — fallback
-     * ke LEVERAGE_MIX bawaan (lihat parseHlLeverageData + hlMixForCoin). */
+    var HL_POSITIONS_URL = 'data/hyperliquid-positions.json';
+    var HL_POSITIONS_MAX_AGE_MS = 30 * 60 * 1000; // 30 menit (coverage §7)
+    var HL_POSITIONS_MIN_WALLETS = 100;           // coverage §7
+    var HL_POSITIONS_MIN_POSITIONS = 500;         // coverage §7
+    var HL_HISTORY_MAX_ENTRIES = 144;             // 24 jam @ 10 mnt
+    var HL_BAND_MIN = -31, HL_BAND_MAX = 31;      // band histori (overflow)
 
-    // Tepi bawah bucket leverage sampel (schema §4, tetap antar run):
-    // bucket i = leverage di [edge[i], edge[i+1]); bucket terakhir "100+x".
-    var HL_BUCKET_EDGES = [1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100];
-    var HL_LEVERAGE_MAX_AGE_MS = 30 * 60 * 1000; // 30 menit (schema §7)
-    var HL_LEVERAGE_MIN_WALLETS = 100;           // schema §7 coverage
-    var HL_LEVERAGE_MIN_POSITIONS = 500;
-    var HL_LEVERAGE_URL = 'data/hyperliquid-leverage.json';
-
-    function hlEmptyResult(status, reason) {
+    function hlPosEmptyResult(status, reason) {
         return {
             status: status, reason: reason || '',
             generatedAtMs: null, ageMs: null, method: null,
-            sample: null, mix: null, mixByCoin: null, byCoinTotals: null,
-            markPrices: null, liqRaw: null, stopLoss: null,
+            sample: null, markPrices: null, positions: null, history: null,
+            stopLoss: null, coins: [], validPositions: 0, validNotionalUsd: 0,
+            historyShape: 'none', // 'per-coin' | 'flat-btc' | 'none'
             coverage: {
-                minWalletsWithPositions: HL_LEVERAGE_MIN_WALLETS,
-                minPositions: HL_LEVERAGE_MIN_POSITIONS,
-                maxAgeSecs: HL_LEVERAGE_MAX_AGE_MS / 1000
+                minWalletsWithPositions: HL_POSITIONS_MIN_WALLETS,
+                minPositions: HL_POSITIONS_MIN_POSITIONS,
+                maxAgeSecs: HL_POSITIONS_MAX_AGE_MS / 1000
             }
         };
     }
 
     /**
-     * Bucket sampel -> mix [{lev, w}] untuk buildIntensityGrid.
-     * lev: {buckets, cross[], isolated[]} (schema §4). cross+isolated
-     * digabung (satu posisi = satu hitungan, apa pun margin-nya).
-     * Representasi bucket = TEPI BAWAH-nya. Bukan titik tengah: leverage
-     * trader mengelompok di angka bulat — buktinya bucket 15-20x hampir
-     * kosong (8 posisi) di antara 10-15x (707) dan 20-25x (132) yang
-     * gemuk: massanya duduk di 10x dan 20x persis, bukan tersebar.
-     * Validasi silang pada fixture 30 Nov 2026 (n=2.171): representasi
-     * tepi-bawah menghasilkan median 5x dan mean 7,95 — sama dengan
-     * median 5x / mean 7,98 yang dilaporkan sampler; titik tengah
-     * geometrik memberi median 7,07x dan mean 9,79 (salah di keduanya).
-     * Return null bila input tidak bisa dipakai.
-     */
-    function leverageBucketsToMix(lev) {
-        if (!lev || !Array.isArray(lev.buckets) || !Array.isArray(lev.cross) ||
-            !Array.isArray(lev.isolated)) return null;
-        var n = lev.buckets.length;
-        if (lev.cross.length !== n || lev.isolated.length !== n) return null;
-        var total = 0, i;
-        for (i = 0; i < n; i++) total += num(lev.cross[i], 0) + num(lev.isolated[i], 0);
-        if (!(total > 0)) return null;
-        var mix = [];
-        for (i = 0; i < n; i++) {
-            var c = num(lev.cross[i], 0) + num(lev.isolated[i], 0);
-            if (!(c > 0)) continue;
-            var rep = (i < HL_BUCKET_EDGES.length) ? HL_BUCKET_EDGES[i] : 100;
-            mix.push({ lev: rep, w: c / total });
-        }
-        var s = 0;
-        for (i = 0; i < mix.length; i++) s += mix[i].w;
-        if (!(s > 0)) return null;
-        for (i = 0; i < mix.length; i++) mix[i].w /= s;
-        return mix;
-    }
-
-    /**
-     * Validasi + klasifikasi file data leverage (schema §7).
-     * doc: isi JSON data/hyperliquid-leverage.json (boleh null).
+     * Validasi + klasifikasi file data posisi (kontrak lane 1, coverage §7).
+     * doc: isi JSON data/hyperliquid-positions.json (boleh null).
      * nowMs: jam "sekarang" (Date.now() di browser; di-inject di tes).
-     * Return hlEmptyResult-shape dengan status:
-     *   'ok'    — segar + memadai: mix sampel + overlay liqPx dipakai.
-     *   'thin'  — segar tapi sampel tipis: mix sampel tetap dipakai
-     *             (pengukuran terbaik yang ada), overlay liqPx TIDAK.
-     *   'stale' — generatedAt > maxAgeSecs: fallback mix bawaan.
-     *   'invalid' — dokumen rusak / tanpa leverage / tanpa generatedAt
-     *             yang bisa dibaca: fallback mix bawaan (fail closed).
-     * `mix` selalu terisi bila leverage bisa di-parse (untuk diagnostik);
-     * pemanggil HARUS memilih lewat hlMixForCoin, bukan memakai mix mentah.
+     * Return hlPosEmptyResult-shape dengan status:
+     *   'ok'      — segar + memadai: grid dibangun dari file ini.
+     *   'thin'    — segar tapi sampel tipis (< 100 wallet berposisi atau
+     *               < 500 posisi): TIDAK ADA grid (state jujur).
+     *   'stale'   — generatedAt > maxAgeSecs: TIDAK ADA grid.
+     *   'invalid' — dokumen rusak / tanpa posisi valid / tanpa generatedAt
+     *               / tanpa sample: TIDAK ADA grid.
+     * Tidak ada status yang jatuh kembali ke model lama — model lama
+     * sudah dihapus; semua status non-ok berarti "data tidak tersedia".
+     * Hanya entri valid yang disimpan: posisi butuh liqPx > 0 dan
+     * notionalUsd > 0; entri histori butuh t + markPx > 0 dan >= 1 band
+     * integer -31..31 dengan notional > 0. Entri histori diurutkan
+     * ascending dan dipotong ke 144 terakhir.
      */
-    function parseHlLeverageData(doc, nowMs) {
+    function parseHlPositionsData(doc, nowMs) {
         var now = Number.isFinite(nowMs) ? nowMs : Date.now();
-        if (!doc || typeof doc !== 'object' || !doc.leverage ||
-            typeof doc.leverage !== 'object') {
-            return hlEmptyResult('invalid', 'dokumen tanpa leverage');
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+            return hlPosEmptyResult('invalid', 'dokumen kosong');
         }
-        var mix = leverageBucketsToMix(doc.leverage);
-        if (!mix) return hlEmptyResult('invalid', 'bucket leverage tidak bisa di-parse');
         var cov = (doc.coverage && typeof doc.coverage === 'object') ? doc.coverage : {};
-        var minW = num(cov.minWalletsWithPositions, HL_LEVERAGE_MIN_WALLETS);
-        var minP = num(cov.minPositions, HL_LEVERAGE_MIN_POSITIONS);
-        var maxAgeS = num(cov.maxAgeSecs, HL_LEVERAGE_MAX_AGE_MS / 1000);
-        if (!(minW > 0)) minW = HL_LEVERAGE_MIN_WALLETS;
-        if (!(minP > 0)) minP = HL_LEVERAGE_MIN_POSITIONS;
-        if (!(maxAgeS > 0)) maxAgeS = HL_LEVERAGE_MAX_AGE_MS / 1000;
+        var minW = num(cov.minWalletsWithPositions, HL_POSITIONS_MIN_WALLETS);
+        var minP = num(cov.minPositions, HL_POSITIONS_MIN_POSITIONS);
+        var maxAgeS = num(cov.maxAgeSecs, HL_POSITIONS_MAX_AGE_MS / 1000);
+        if (!(minW > 0)) minW = HL_POSITIONS_MIN_WALLETS;
+        if (!(minP > 0)) minP = HL_POSITIONS_MIN_POSITIONS;
+        if (!(maxAgeS > 0)) maxAgeS = HL_POSITIONS_MAX_AGE_MS / 1000;
         var genMs = Date.parse(doc.generatedAt);
         if (!Number.isFinite(genMs)) {
-            return hlEmptyResult('invalid', 'generatedAt tidak bisa dibaca');
+            return hlPosEmptyResult('invalid', 'generatedAt tidak bisa dibaca');
         }
-        var res = hlEmptyResult('ok', '');
+        var smp = (doc.sample && typeof doc.sample === 'object') ? doc.sample : null;
+        if (!smp) return hlPosEmptyResult('invalid', 'sample tidak terbaca');
+        var rawPos = (doc.positions && typeof doc.positions === 'object' &&
+            !Array.isArray(doc.positions)) ? doc.positions : null;
+        if (!rawPos) return hlPosEmptyResult('invalid', 'tanpa posisi nyata');
+        var positions = {};
+        var coins = [];
+        var validPos = 0, validNotional = 0;
+        var coinNames = Object.keys(rawPos);
+        for (var ci = 0; ci < coinNames.length; ci++) {
+            var cn = coinNames[ci];
+            var ce = rawPos[cn];
+            if (!ce || typeof ce !== 'object') continue;
+            var entry = { long: [], short: [], count: 0, notionalUsd: 0 };
+            var sides = ['long', 'short'];
+            for (var si = 0; si < sides.length; si++) {
+                var arr = ce[sides[si]];
+                if (!Array.isArray(arr)) continue;
+                for (var pi = 0; pi < arr.length; pi++) {
+                    var p = arr[pi] || {};
+                    var liq = num(p.liqPx, NaN);
+                    var notional = num(p.notionalUsd, NaN);
+                    if (!Number.isFinite(liq) || !(liq > 0)) continue;
+                    if (!Number.isFinite(notional) || !(notional > 0)) continue;
+                    entry[sides[si]].push({ liqPx: liq, notionalUsd: notional });
+                    entry.count++;
+                    entry.notionalUsd += notional;
+                }
+            }
+            if (entry.count > 0) {
+                positions[cn] = entry;
+                coins.push(cn);
+                validPos += entry.count;
+                validNotional += entry.notionalUsd;
+            }
+        }
+        if (validPos === 0) return hlPosEmptyResult('invalid', 'tanpa posisi nyata yang valid');
+        var rawHist = (doc.history && typeof doc.history === 'object') ? doc.history : {};
+        // DEVIASI KONTRAK (file produksi Lane 1, 30 Nov 2026): `history`
+        // ditulis sebagai FLAT LIST (bukan dict per koin seperti kontrak).
+        // Entri-entri itu terbukti histori BTC: markPx ~59rb dan band-nya
+        // cocok persis dengan notional posisi BTC (mis. band "-12"
+        // $418.729,17 = posisi BTC liqPx 52.338,3). Parser menerima kedua
+        // bentuk: dict per koin (kontrak) dan flat list (= histori BTC).
+        // Bila Lane 1 kelak menulis histori multi-koin, bentuk dict-lah
+        // yang benar — flat list hanya bisa mewakili satu koin.
+        var historyShape = 'none';
+        if (Array.isArray(rawHist)) {
+            rawHist = { BTC: rawHist };
+            historyShape = 'flat-btc';
+        } else if (Object.keys(rawHist).length > 0) {
+            historyShape = 'per-coin';
+        }
+        var history = {};
+        var histNames = Object.keys(rawHist);
+        for (var hi = 0; hi < histNames.length; hi++) {
+            var hn = histNames[hi];
+            var harr = rawHist[hn];
+            if (!Array.isArray(harr)) continue;
+            var entries = [];
+            for (var ei = 0; ei < harr.length; ei++) {
+                var he = harr[ei] || {};
+                var t = num(he.t, NaN);
+                var markPx = num(he.markPx, NaN);
+                if (!Number.isFinite(t) || !(t > 0)) continue;
+                if (!Number.isFinite(markPx) || !(markPx > 0)) continue;
+                var clean = { t: t, markPx: markPx, long: {}, short: {} };
+                var bandCount = 0;
+                var hsides = ['long', 'short'];
+                for (var hsi = 0; hsi < hsides.length; hsi++) {
+                    var hb = he[hsides[hsi]];
+                    if (!hb || typeof hb !== 'object') continue;
+                    var keys = Object.keys(hb);
+                    for (var ki = 0; ki < keys.length; ki++) {
+                        var band = parseInt(keys[ki], 10);
+                        if (!Number.isFinite(band) || band < HL_BAND_MIN || band > HL_BAND_MAX) continue;
+                        if (String(band) !== String(keys[ki]).trim()) continue;
+                        var bv = num(hb[keys[ki]], NaN);
+                        if (!Number.isFinite(bv) || !(bv > 0)) continue;
+                        clean[hsides[hsi]][band] = bv;
+                        bandCount++;
+                    }
+                }
+                if (bandCount === 0) continue;
+                entries.push(clean);
+            }
+            entries.sort(function (a, b) { return a.t - b.t; });
+            if (entries.length > HL_HISTORY_MAX_ENTRIES) entries = entries.slice(-HL_HISTORY_MAX_ENTRIES);
+            if (entries.length > 0) history[hn] = entries;
+        }
+        var res = hlPosEmptyResult('ok', '');
         res.generatedAtMs = genMs;
         res.ageMs = Math.max(0, now - genMs);
         res.method = (typeof doc.method === 'string') ? doc.method : null;
         res.coverage = { minWalletsWithPositions: minW, minPositions: minP, maxAgeSecs: maxAgeS };
-        var smp = (doc.sample && typeof doc.sample === 'object') ? doc.sample : {};
         res.sample = {
             walletsWithPositions: num(smp.walletsWithPositions, 0),
-            positionsTotal: num(smp.positionsTotal, 0),
+            positionsTotal: num(smp.positionsTotal, validPos),
             walletsOk: num(smp.walletsOk, 0),
-            median: num(smp.median, NaN),
-            mean: num(smp.mean, NaN),
-            crossSharePct: num(smp.crossSharePct, NaN)
+            sampledWallets: num(smp.sampledWallets, 0),
+            discoveredAddresses: num(smp.discoveredAddresses, 0),
+            totalNotionalUsd: num(smp.totalNotionalUsd, validNotional),
+            // Cakupan grid (file produksi Lane 1): posisi TANPA
+            // liquidationPx dieksklusi dari array positions dan TIDAK
+            // masuk grid. NaN = field tidak ada di file (jangan tampilkan).
+            positionsWithLiqPx: num(smp.positionsWithLiqPx, NaN),
+            positionsExcludedNoLiqPx: num(smp.positionsExcludedNoLiqPx, NaN)
         };
-        // Pakai total dari leverage.total bila sample tidak menyebutkannya.
-        if (!(res.sample.positionsTotal > 0)) {
-            res.sample.positionsTotal = num(doc.leverage.total, 0);
-        }
-        res.mix = mix;
-        if (doc.leverage.byCoin && typeof doc.leverage.byCoin === 'object') {
-            res.mixByCoin = {};
-            res.byCoinTotals = {};
-            var coins = Object.keys(doc.leverage.byCoin);
-            for (var ci = 0; ci < coins.length; ci++) {
-                var bc = doc.leverage.byCoin[coins[ci]];
-                var bm = leverageBucketsToMix(bc);
-                if (bm) {
-                    res.mixByCoin[coins[ci]] = bm;
-                    res.byCoinTotals[coins[ci]] = num(bc.total, 0);
-                }
-            }
-        }
+        res.positions = positions;
+        res.history = history;
+        res.historyShape = historyShape;
+        res.coins = coins;
+        res.validPositions = validPos;
+        res.validNotionalUsd = validNotional;
         if (doc.markPrices && typeof doc.markPrices === 'object') res.markPrices = doc.markPrices;
-        if (doc.liquidationPx && typeof doc.liquidationPx === 'object') res.liqRaw = doc.liquidationPx;
         if (doc.stopLoss && typeof doc.stopLoss === 'object') {
             res.stopLoss = {
                 stopLossOrders: num(doc.stopLoss.stopLossOrders, 0),
@@ -328,363 +325,177 @@
     }
 
     /**
-     * Mix efektif untuk satu koin. Return {mix, source} dengan source
-     * 'sampled[:COIN]' | 'builtin'. byCoin dipakai hanya bila totalnya
-     * >= 50 posisi (ambang schema §4 untuk data per-koin yang bermakna —
-     * di bawah itu noise per-koin lebih besar daripada manfaatnya; bukti:
-     * subsampel mentah fixture hanya 25 posisi BTC tapi median 20x vs
-     * median global 5x — murni noise sampel kecil); kalau tidak, mix
-     * global sampel.
+     * Apakah koin chart ter-cover file posisi (status 'ok' + ada >= 1
+     * posisi valid untuk koin itu). Koin tak ter-cover -> state jujur
+     * "data tidak tersedia untuk koin ini", TANPA fallback apa pun.
      */
-    function hlMixForCoin(parsed, coin) {
-        if (parsed && (parsed.status === 'ok' || parsed.status === 'thin') && parsed.mix) {
-            var c = String(coin || '').toUpperCase();
-            if (parsed.mixByCoin && parsed.mixByCoin[c] &&
-                (parsed.byCoinTotals[c] || 0) >= 50) {
-                return { mix: parsed.mixByCoin[c], source: 'sampled:' + c };
-            }
-            return { mix: parsed.mix, source: 'sampled' };
-        }
-        return { mix: LEVERAGE_MIX, source: 'builtin' };
-    }
-
-    /**
-     * Band liquidationPx koin -> [{side, price, notionalUsd, count}]
-     * (harga ABSOLUT, siap digambar). Hanya bila parsed.status === 'ok'
-     * (sampel tipis / basi / invalid -> []), dan hanya bila koin itu
-     * punya long.count + short.count >= 20 (schema §5).
-     * Dua bentuk band dibaca:
-     *   produksi: distPctLo/distPctHi relatif thd markPrices[coin]
-     *     (band tengah = (lo+hi)/2; overflow lo=null -> hi-0,5pp,
-     *     hi=null -> lo+0,5pp — asumsi lebar 1pp yang sama);
-     *   fixture lama: lo/hi $ absolut -> harga tengah band.
-     * Band tanpa notional/count, atau yang harganya tidak terhingga,
-     * dibuang. Urutan: sesuai file (per sisi, long dulu).
-     */
-    function hlLiqBands(parsed, coin) {
-        if (!parsed || parsed.status !== 'ok' || !parsed.liqRaw) return [];
+    function hlCoinCovered(parsed, coin) {
+        if (!parsed || parsed.status !== 'ok' || !parsed.positions) return false;
         var c = String(coin || '').toUpperCase();
-        var entry = parsed.liqRaw[c];
-        if (!entry || typeof entry !== 'object') return [];
-        var totalCount = 0;
-        var sides = ['long', 'short'];
-        for (var s0 = 0; s0 < sides.length; s0++) {
-            var e0 = entry[sides[s0]];
-            if (e0) totalCount += num(e0.count, 0);
-        }
-        if (totalCount < 20) return [];
-        var mark = parsed.markPrices ? num(parsed.markPrices[c], NaN) : NaN;
-        var out = [];
-        for (var s = 0; s < sides.length; s++) {
-            var side = sides[s];
-            var e = entry[side];
-            if (!e || !Array.isArray(e.bands)) continue;
-            for (var b = 0; b < e.bands.length; b++) {
-                var band = e.bands[b] || {};
-                var notional = num(band.notionalUsd, 0);
-                var count = num(band.count, 0);
-                if (!(notional > 0) || !(count > 0)) continue;
-                var price = NaN;
-                if (band.distPctLo !== undefined || band.distPctHi !== undefined) {
-                    // Band relatif (produksi) — butuh mark saat generate.
-                    if (!Number.isFinite(mark) || !(mark > 0)) continue;
-                    var lo = band.distPctLo, hi = band.distPctHi;
-                    var center;
-                    if (lo != null && hi != null) center = (Number(lo) + Number(hi)) / 2;
-                    else if (lo == null && hi != null) center = Number(hi) - 0.5;
-                    else if (hi == null && lo != null) center = Number(lo) + 0.5;
-                    else continue;
-                    if (!Number.isFinite(center)) continue;
-                    price = mark * (1 + center / 100);
-                } else if (band.lo != null && band.hi != null) {
-                    // Band $ absolut (fixture lama).
-                    var alo = Number(band.lo), ahi = Number(band.hi);
-                    if (!Number.isFinite(alo) || !Number.isFinite(ahi) || !(ahi > alo)) continue;
-                    price = (alo + ahi) / 2;
-                } else continue;
-                if (!Number.isFinite(price) || !(price > 0)) continue;
-                out.push({ side: side, price: price, notionalUsd: notional, count: count });
-            }
-        }
-        return out;
+        var e = parsed.positions[c];
+        return !!e && (e.count || 0) >= 1;
     }
 
     /**
-     * Bangun grid intensitas dari candle 15m + OI + rasio long/short.
+     * Bangun grid intensitas dari POSISI NYATA Hyperliquid.
      *
-     * candles: [{time (detik), open, high, low, close}] ascending, 15m.
-     * oi:      [{t (detik), usd}] OI dalam USD, ascending (boleh lebih panjang
-     *          dari candles; yang dipakai hanya yang sejajar bucket candle).
-     * lsRatio: [{t (detik), longPct}] pangsa long 0..1, ascending (boleh kosong
-     *          -> longPct default 0,5).
-     * opts: {levels} jumlah level harga (default 48).
-     * opts.standingOi: total OI agregasi (USD) pada AWAL jendela — stok
-     *          posisi lama yang masih terbuka saat jendela dibuka (> 0
-     *          mengaktifkan seed standing, lihat header STANDING OI).
-     * opts.historyCandles: [{close, vol}] candle untuk histogram sebaran
-     *          entri posisi lama (7 hari bila ada; default = candle jendela
-     *          24 jam sendiri). Bobot = volume (base asset); vol kosong/0
-     *          dihitung bobot 1.
-     * opts.leverageMix: [{lev, w}] mix leverage yang dipakai grid ini
-     *          (lane 3: mix sampel Hyperliquid bila file data segar;
-     *          default = LEVERAGE_MIX bawaan). Bobot harus berjumlah 1.
+     * opts: {
+     *   coin,          // label koin, mis. 'BTC'
+     *   positions,     // {long:[{liqPx, notionalUsd}], short:[...]} snapshot
+     *   history,       // [{t, markPx, long:{band:notionalUsd},
+     *                  //   short:{...}}] ascending (boleh [] —> snapshot saja)
+     *   markPrice,     // harga mark saat ini (jangkar default lo/hi)
+     *   levels,        // jumlah level harga (default 48)
+     *   lo, hi,        // tepi grid (opsional; default markPrice ±35%)
+     *   snapshotTime   // detik unix kolom snapshot (default: entri histori
+     *                  // terakhir + 600 dtk, atau Date.now() bila tanpa histori)
+     * }
      *
-     * Return: {times[], levelPrices[], longGrid, shortGrid (Float64Array,
-     * flat [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
-     * lo, hi, levelHeight, buckets, leverageMix,
-     * standing: null | {notional, longUsd, shortUsd, histCandles, histDays}}
-     * totals SUDAH mencakup seed standing (bila ada); standing merinci
-     * bagiannya supaya pemanggil bisa memisahkan stok vs arus dOI.
-     * Satu sel = estimasi dolar posisi yang ke-liquid bila harga menyentuh
-     * level itu pada bucket itu (BUKAN dolar yang pasti terlikuidasi).
+     * Pemetaan (lihat header):
+     *   - Level: 48 level linier merata di [lo, hi]; levelPrices = tengah
+     *     level. Harga p -> level floor((p-lo)/levelHeight); di luar
+     *     [lo, hi] -> digugurkan dan dihitung di `dropped`.
+     *   - Kolom histori: 1 kolom per entri; harga band b di entri E =
+     *     E.markPx*(1+b/100) (b integer floor(distPct); "-31"/"31" =
+     *     overflow); notional band itu dijumlah ke level yang memuat
+     *     harga band. Beberapa band boleh jatuh di level yang sama (dijumlah).
+     *   - Kolom snapshot (paling kanan): tiap posisi nyata -> level yang
+     *     memuat liqPx-nya; $ = notionalUsd posisi itu.
+     *   - history < 2 entri (yang valid) -> snapshotOnly = true.
+     *
+     * Return: bentuk grid yang sama seperti buildIntensityGrid lama
+     * {times[], levelPrices[], longGrid, shortGrid (Float64Array, flat
+     * [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
+     * lo, hi, levelHeight, buckets, coin, source, snapshotOnly,
+     * historyEntries, dropped:{positions, positionsUsd, historyCells,
+     * historyUsd, historyEntries}} — supaya sweepGrid / topClusters /
+     * aggregateLevels / draw() lama tetap jalan tanpa perubahan bentuk.
+     * totals HANYA menghitung $ yang masuk grid (in-range); yang
+     * digugurkan dilaporkan di `dropped`, bukan disembunyikan.
+     * Satu sel = jumlah dolar posisi SAMPEL yang ke-liquid bila harga
+     * menyentuh level itu pada kolom itu.
      */
-    function buildIntensityGrid(opts) {
+    function buildHlGrid(opts) {
         opts = opts || {};
-        var candles = Array.isArray(opts.candles) ? opts.candles : [];
-        var oi = Array.isArray(opts.oi) ? opts.oi : [];
-        var ls = Array.isArray(opts.lsRatio) ? opts.lsRatio : [];
         var levels = opts.levels > 0 ? Math.floor(opts.levels) : PRICE_LEVELS;
-        // Mix leverage efektif grid ini (lane 3): sampel terukur bila
-        // pemanggil menyediakannya, else mix asumsi bawaan. Tanpa ini
-        // grid BIT-IDENTIK dengan perilaku lama (test-sweep mengunci itu).
-        var effMix = (Array.isArray(opts.leverageMix) && opts.leverageMix.length > 0)
-            ? opts.leverageMix : LEVERAGE_MIX;
-
+        var mark = num(opts.markPrice, NaN);
         var out = {
             times: [], levelPrices: [], longGrid: null, shortGrid: null,
             maxIntensity: 0, totals: { longUsd: 0, shortUsd: 0 },
-            lo: 0, hi: 0, levelHeight: 0, buckets: 0, standing: null,
-            leverageMix: effMix
+            lo: 0, hi: 0, levelHeight: 0, buckets: 0,
+            coin: String(opts.coin || '').toUpperCase(),
+            source: 'hyperliquid-positions',
+            snapshotOnly: true, historyEntries: 0,
+            dropped: { positions: 0, positionsUsd: 0, historyCells: 0, historyUsd: 0, historyEntries: 0 }
         };
-        if (candles.length < 2) return out;
-
-        // Potong ke 96 bucket terakhir (24 jam).
-        var cs = candles.slice(-BUCKETS_24H);
-        var lo = Infinity, hi = -Infinity;
-        for (var i = 0; i < cs.length; i++) {
-            if (cs[i].low > 0 && cs[i].low < lo) lo = cs[i].low;
-            if (cs[i].high > hi) hi = cs[i].high;
+        if (!(mark > 0)) return out;
+        var lo = num(opts.lo, NaN), hi = num(opts.hi, NaN);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(hi > lo)) {
+            lo = mark * 0.65; hi = mark * 1.35;
         }
-        if (!(lo > 0) || !(hi > lo)) return out;
-        var pad = (hi - lo) * 0.02 + 1e-9;
-        lo -= pad; hi += pad;
         var levelHeight = (hi - lo) / levels;
         var levelPrices = [];
         for (var l = 0; l < levels; l++) levelPrices.push(lo + (l + 0.5) * levelHeight);
-
-        // Index OI + rasio per waktu bucket (bucket = open time candle).
-        function valueAt(series, t, key, dflt) {
-            // Binary search: nilai terakhir dengan series[k].t <= t.
-            var loI = 0, hiI = series.length - 1, found = -1;
-            while (loI <= hiI) {
-                var mid = (loI + hiI) >> 1;
-                if (num(series[mid].t) <= t) { found = mid; loI = mid + 1; }
-                else hiI = mid - 1;
-            }
-            if (found < 0) return dflt;
-            var v = num(series[found][key], NaN);
-            return Number.isFinite(v) ? v : dflt;
+        var hist = Array.isArray(opts.history) ? opts.history.slice() : [];
+        hist.sort(function (a, b) { return num(a.t) - num(b.t); });
+        var pos = (opts.positions && typeof opts.positions === 'object') ? opts.positions : { long: [], short: [] };
+        var hasPos = (Array.isArray(pos.long) && pos.long.length > 0) ||
+            (Array.isArray(pos.short) && pos.short.length > 0);
+        if (hist.length === 0 && !hasPos) return out;
+        var lastHistT = hist.length > 0 ? num(hist[hist.length - 1].t, 0) : 0;
+        var snapT = num(opts.snapshotTime, NaN);
+        if (!Number.isFinite(snapT) || !(snapT > 0)) {
+            snapT = lastHistT > 0 ? lastHistT + 600 : Math.floor(Date.now() / 1000);
         }
-
-        var n = cs.length;
-        var longGrid = new Float64Array(n * levels);
-        var shortGrid = new Float64Array(n * levels);
+        if (snapT <= lastHistT) snapT = lastHistT + 1;
+        var nCols = hist.length + 1;
+        var longGrid = new Float64Array(nCols * levels);
+        var shortGrid = new Float64Array(nCols * levels);
         var times = [];
-        var maxI = 0;
-        var totL = 0, totS = 0;
-
-        for (var b = 0; b < n; b++) {
-            var c = cs[b];
-            times.push(c.time);
-            if (b === 0) continue;
-            var oiNow = valueAt(oi, c.time, 'usd', NaN);
-            var oiPrev = valueAt(oi, cs[b - 1].time, 'usd', NaN);
-            if (!Number.isFinite(oiNow) || !Number.isFinite(oiPrev)) continue;
-            var dOi = oiNow - oiPrev;
-            if (!(dOi > 0)) continue; // hanya kenaikan OI = entri baru (lihat header)
-            var entry = c.close;
-            if (!(entry > 0)) continue;
-            var longPct = valueAt(ls, c.time, 'longPct', 0.5);
-            if (!(longPct >= 0 && longPct <= 1)) longPct = 0.5;
-            var longNotional = dOi * longPct;
-            var shortNotional = dOi * (1 - longPct);
-            totL += longNotional; totS += shortNotional;
-            for (var m = 0; m < effMix.length; m++) {
-                var lev = effMix[m].lev, w = effMix[m].w;
-                var lpLong = liquidationPrice(entry, lev, 'long');
-                var lpShort = liquidationPrice(entry, lev, 'short');
-                var liL = Math.floor((lpLong - lo) / levelHeight);
-                var liS = Math.floor((lpShort - lo) / levelHeight);
-                if (liL >= 0 && liL < levels) {
-                    var vL = longNotional * w;
-                    longGrid[b * levels + liL] += vL;
-                    if (longGrid[b * levels + liL] > maxI) maxI = longGrid[b * levels + liL];
-                }
-                if (liS >= 0 && liS < levels) {
-                    var vS = shortNotional * w;
-                    shortGrid[b * levels + liS] += vS;
-                    if (shortGrid[b * levels + liS] > maxI) maxI = shortGrid[b * levels + liS];
+        var maxI = 0, totL = 0, totS = 0, validHist = 0;
+        function levelOf(price) {
+            var li = Math.floor((price - lo) / levelHeight);
+            return (li >= 0 && li < levels) ? li : -1;
+        }
+        for (var b = 0; b < hist.length; b++) {
+            var he = hist[b] || {};
+            times.push(num(he.t, 0));
+            var hMark = num(he.markPx, NaN);
+            if (!Number.isFinite(hMark) || !(hMark > 0)) { out.dropped.historyEntries++; continue; }
+            validHist++;
+            var hsides = ['long', 'short'];
+            for (var hs = 0; hs < hsides.length; hs++) {
+                var side = hsides[hs];
+                var grid = side === 'long' ? longGrid : shortGrid;
+                var bands = he[side];
+                if (!bands || typeof bands !== 'object') continue;
+                var keys = Object.keys(bands);
+                for (var k = 0; k < keys.length; k++) {
+                    var band = parseInt(keys[k], 10);
+                    if (!Number.isFinite(band)) continue;
+                    var bv = num(bands[keys[k]], NaN);
+                    if (!Number.isFinite(bv) || !(bv > 0)) continue;
+                    var bp = hMark * (1 + band / 100);
+                    var li = levelOf(bp);
+                    if (li < 0) { out.dropped.historyCells++; out.dropped.historyUsd += bv; continue; }
+                    grid[b * levels + li] += bv;
+                    if (grid[b * levels + li] > maxI) maxI = grid[b * levels + li];
+                    if (side === 'long') totL += bv; else totS += bv;
                 }
             }
         }
-
-        // ---- STANDING OI (seed posisi lama, bucket 0) ----
-        // Stok posisi yang sudah terbuka saat jendela dibuka. Karena entry
-        // aslinya tidak diketahui, sebarannya diasumsikan mengikuti histogram
-        // close candle histori (bobot volume): harga tempat paling banyak
-        // diperdagangkan = tempat paling banyak posisi lama dibuka. Entri di
-        // luar [lo, hi] gugur (bobotnya hilang — likuidasinya di luar grid
-        // yang digambar). Sisi long/short pakai rasio long/short di awal
-        // jendela. Sel seed masuk bucket 0 supaya sweep expiry (sweepGrid)
-        // memperlakukannya sebagai terbentuk di awal jendela.
-        var standingOi = num(opts.standingOi, 0);
-        if (standingOi > 0 && n > 0) {
-            var hist = Array.isArray(opts.historyCandles) && opts.historyCandles.length > 0
-                ? opts.historyCandles : cs;
-            var wPerLevel = new Float64Array(levels);
-            var wTotal = 0;
-            for (var h = 0; h < hist.length; h++) {
-                var hc = num(hist[h].close, NaN);
-                if (!(hc > 0)) continue;
-                var hLi = Math.floor((hc - lo) / levelHeight);
-                if (hLi < 0 || hLi >= levels) continue;
-                var hw = num(hist[h].vol, NaN);
-                if (!(hw > 0)) hw = 1;
-                wPerLevel[hLi] += hw;
-                wTotal += hw;
-            }
-            if (wTotal > 0) {
-                var longPct0 = valueAt(ls, cs[0].time, 'longPct', 0.5);
-                if (!(longPct0 >= 0 && longPct0 <= 1)) longPct0 = 0.5;
-                var stL = 0, stS = 0;
-                for (var sl = 0; sl < levels; sl++) {
-                    if (!(wPerLevel[sl] > 0)) continue;
-                    var entryNotional = standingOi * (wPerLevel[sl] / wTotal);
-                    var stLong = entryNotional * longPct0;
-                    var stShort = entryNotional * (1 - longPct0);
-                    stL += stLong; stS += stShort;
-                    // Entry di level sl: harga entry = harga level itu.
-                    var stEntry = levelPrices[sl];
-                    for (var sm = 0; sm < effMix.length; sm++) {
-                        var sLev = effMix[sm].lev, sW = effMix[sm].w;
-                        var sLpL = liquidationPrice(stEntry, sLev, 'long');
-                        var sLpS = liquidationPrice(stEntry, sLev, 'short');
-                        var sLiL = Math.floor((sLpL - lo) / levelHeight);
-                        var sLiS = Math.floor((sLpS - lo) / levelHeight);
-                        if (sLiL >= 0 && sLiL < levels) {
-                            var sVL = stLong * sW;
-                            longGrid[0 * levels + sLiL] += sVL;
-                            if (longGrid[sLiL] > maxI) maxI = longGrid[sLiL];
-                        }
-                        if (sLiS >= 0 && sLiS < levels) {
-                            var sVS = stShort * sW;
-                            shortGrid[0 * levels + sLiS] += sVS;
-                            if (shortGrid[sLiS] > maxI) maxI = shortGrid[sLiS];
-                        }
-                    }
-                }
-                totL += stL; totS += stS;
-                out.standing = {
-                    notional: standingOi, longUsd: stL, shortUsd: stS,
-                    histCandles: hist.length,
-                    histDays: hist.length > 0 && hist[0].time
-                        ? (cs[cs.length - 1].time - hist[0].time) / 86400 : 0
-                };
+        // Kolom snapshot (paling kanan): posisi nyata saat ini.
+        var sb = hist.length;
+        times.push(snapT);
+        var psides = ['long', 'short'];
+        for (var ps = 0; ps < psides.length; ps++) {
+            var pside = psides[ps];
+            var pgrid = pside === 'long' ? longGrid : shortGrid;
+            var parr = pos[pside];
+            if (!Array.isArray(parr)) continue;
+            for (var pi = 0; pi < parr.length; pi++) {
+                var pp = parr[pi] || {};
+                var liq = num(pp.liqPx, NaN);
+                var notional = num(pp.notionalUsd, NaN);
+                if (!Number.isFinite(liq) || !(liq > 0)) continue;
+                if (!Number.isFinite(notional) || !(notional > 0)) continue;
+                var pli = levelOf(liq);
+                if (pli < 0) { out.dropped.positions++; out.dropped.positionsUsd += notional; continue; }
+                pgrid[sb * levels + pli] += notional;
+                if (pgrid[sb * levels + pli] > maxI) maxI = pgrid[sb * levels + pli];
+                if (pside === 'long') totL += notional; else totS += notional;
             }
         }
-
         out.times = times;
         out.levelPrices = levelPrices;
         out.longGrid = longGrid;
         out.shortGrid = shortGrid;
         out.maxIntensity = maxI;
         out.totals = { longUsd: totL, shortUsd: totS };
-        out.lo = lo; out.hi = hi; out.levelHeight = levelHeight; out.buckets = n;
+        out.lo = lo; out.hi = hi; out.levelHeight = levelHeight; out.buckets = nCols;
+        out.snapshotOnly = validHist < 2;
+        out.historyEntries = hist.length;
         return out;
     }
 
-    /**
-     * Gabung seri OI beberapa venue jadi satu seri agregasi (jumlah USD).
-     *
-     * seriesList: [{source, rows:[{t (detik), usd}]}] — tiap venue boleh
-     * punya panjang/cakupan berbeda (mis. Bitget v3 history hanya 30 bar
-     * = 7,5 jam terakhir). OI adalah STOK, jadi cakupan yang pendek
-     * TIDAK boleh membuat agregasi melonjak/turun saat venue itu muncul /
-     * hilang dari cakupan: venue di-backfill dengan nilai pertamanya untuk
-     * bucket sebelum observasi pertama, dan di-forward-fill dengan nilai
-     * terakhirnya untuk bucket setelah observasi terakhir — tanpa
-     * observasi baru, perubahannya diasumsikan 0, bukan entri/keluar
-     * posisi. Tanpa ini, Bitget yang baru muncul 7,5 jam lalu akan
-     * menciptakan lonjakan dOI palsu ~$2,2 Mlr di satu bucket.
-     * Timestamp disejajarkan ke bucket 900 detik; Bitget dikoreksi
-     * -1 bucket oleh fetcher-nya (timestamp-nya akhir periode, bukan
-     * awal). Venue yang duplikat timestamp dalam satu bucket: nilai
-     * terakhir menang.
-     *
-     * Return: {rows: [{t, usd}] ascending, padat per 900 dtk dari bucket
-     * terawal sampai terakhir (jumlah venue per bucket),
-     * venues: [label venue yang berkontribusi >= 1 titik],
-     * perVenue: {label: {points, firstUsd, lastUsd}}}
-     * Murni — dipakai Node (smoke test) dan browser (fetchOiHistory).
-     */
-    function mergeOiSeries(seriesList) {
-        var perVenue = {};
-        var venues = [];
-        var byVenue = [];
-        var list = Array.isArray(seriesList) ? seriesList : [];
-        for (var i = 0; i < list.length; i++) {
-            var s = list[i] || {};
-            var label = String(s.source || ('venue' + i));
-            var rows = Array.isArray(s.rows) ? s.rows : [];
-            if (rows.length === 0) continue;
-            var seen = {}; // bucket -> usd terakhir venue ini
-            for (var j = 0; j < rows.length; j++) {
-                var t = num(rows[j].t, NaN);
-                var usd = num(rows[j].usd, NaN);
-                if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(usd) || usd < 0) continue;
-                var b = Math.floor(t / 900) * 900;
-                seen[b] = usd;
-            }
-            var keys = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
-            if (keys.length === 0) continue;
-            venues.push(label);
-            perVenue[label] = { points: keys.length, firstUsd: seen[keys[0]], lastUsd: seen[keys[keys.length - 1]] };
-            byVenue.push({ label: label, keys: keys, seen: seen });
-        }
-        var merged = [];
-        if (byVenue.length === 0) return { rows: merged, venues: venues, perVenue: perVenue };
-        var minB = Infinity, maxB = -Infinity;
-        for (var v = 0; v < byVenue.length; v++) {
-            if (byVenue[v].keys[0] < minB) minB = byVenue[v].keys[0];
-            var lk = byVenue[v].keys[byVenue[v].keys.length - 1];
-            if (lk > maxB) maxB = lk;
-        }
-        // Pointer per venue: nilai berjalan (backfill = nilai pertama,
-        // forward-fill = nilai terakhir yang terlihat).
-        var ptr = [], cur = [];
-        for (var p = 0; p < byVenue.length; p++) { ptr.push(0); cur.push(byVenue[p].seen[byVenue[p].keys[0]]); }
-        for (var b = minB; b <= maxB; b += 900) {
-            var sum = 0;
-            for (var w = 0; w < byVenue.length; w++) {
-                var ks = byVenue[w].keys;
-                while (ptr[w] < ks.length && ks[ptr[w]] <= b) {
-                    cur[w] = byVenue[w].seen[ks[ptr[w]]];
-                    ptr[w]++;
-                }
-                sum += cur[w];
-            }
-            merged.push({ t: b, usd: sum });
-        }
-        return { rows: merged, venues: venues, perVenue: perVenue };
-    }
 
-    /** Total intensitas per level (dijumlahkan sepanjang waktu). */
-    function aggregateLevels(grid, levels) {
+    /** Total intensitas per level (dijumlahkan sepanjang waktu — atau,
+     * bila mode === 'max', nilai kolom TERKUAT per level).
+     * 'max' dipakai grid posisi nyata: kolom histori adalah STOK posisi
+     * yang sama yang bertahan antar entri — menjumlahkannya menghitung
+     * posisi yang sama berkali-kali (satu posisi yang terbuka 2 jam
+     * muncul di ~12 entri histori). 'sum' (default) = perilaku lama
+     * untuk grid arus (dOI), yang tiap bucket-nya aliran berbeda. */
+    function aggregateLevels(grid, levels, mode) {
         var perLevel = new Float64Array(levels);
         if (!grid) return perLevel;
         var buckets = Math.floor(grid.length / levels);
         for (var b = 0; b < buckets; b++) {
-            for (var l = 0; l < levels; l++) perLevel[l] += grid[b * levels + l];
+            for (var l = 0; l < levels; l++) {
+                var v = grid[b * levels + l];
+                if (mode === 'max') { if (v > perLevel[l]) perLevel[l] = v; }
+                else perLevel[l] += v;
+            }
         }
         return perLevel;
     }
@@ -692,15 +503,22 @@
     /**
      * Klaster maks: level long terkuat di BAWAH harga saat ini dan level short
      * terkuat di ATAS harga saat ini. Return [{side, price, value, level}].
+     * `range` (opsional {minPrice, maxPrice}): bila diberikan, hanya level
+     * di dalam rentang itu yang lolos — dipakai browser supaya klaster
+     * maks + pill-nya selalu duduk di garis yang terlihat di chart.
+     * Tanpa `range`, semua level lolos (perilaku lama, dipakai tes).
+     * `mode` (opsional): 'sum' (default, jumlah semua kolom) atau 'max'
+     * (nilai kolom terkuat per level — dipakai grid posisi nyata, lihat
+     * aggregateLevels).
      */
-    function topClusters(gridObj, currentPrice, count) {
+    function topClusters(gridObj, currentPrice, count, range, mode) {
         count = count > 0 ? count : 1;
         var out = [];
         if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
         if (!(currentPrice > 0)) return out;
         var levels = gridObj.levelPrices.length;
-        var aggL = aggregateLevels(gridObj.longGrid, levels);
-        var aggS = aggregateLevels(gridObj.shortGrid, levels);
+        var aggL = aggregateLevels(gridObj.longGrid, levels, mode);
+        var aggS = aggregateLevels(gridObj.shortGrid, levels, mode);
         // Bucket tempat intensitas level itu paling besar — dipakai menjangkar
         // pill callout secara horizontal (di kolom waktu klasternya).
         function peakTime(grid, level) {
@@ -718,6 +536,10 @@
             for (var l = 0; l < levels; l++) {
                 var p = gridObj.levelPrices[l];
                 if (wantBelow ? p >= currentPrice : p <= currentPrice) continue;
+                if (range) {
+                    if (range.minPrice != null && p < range.minPrice) continue;
+                    if (range.maxPrice != null && p > range.maxPrice) continue;
+                }
                 best.push({ level: l, price: p, value: agg[l], time: peakTime(grid, l) });
             }
             best.sort(function (a, b) { return b.value - a.value; });
@@ -734,7 +556,7 @@
      * Sapuan klaster (sweep expiry): sel yang levelnya sudah dilewati harga
      * setelah terbentuk dianggap sudah terlikuidasi dan dihapus dari grid.
      *
-     * gridObj: hasil buildIntensityGrid (tidak diubah — return salinan).
+     * gridObj: hasil buildHlGrid (tidak diubah — return salinan).
      * path: [{t (detik), lo, hi}] ascending — rentang harga yang dilewati
      * SETELAH grid terbentuk (close candle: lo=low, hi=high; mark terakhir:
      * lo=hi=mark). Satu sel (bucket b, level l) terbentuk di times[b];
@@ -753,7 +575,9 @@
             lo: gridObj ? gridObj.lo : 0, hi: gridObj ? gridObj.hi : 0,
             levelHeight: gridObj ? gridObj.levelHeight : 0,
             buckets: gridObj ? gridObj.buckets : 0, swept: 0,
-            leverageMix: gridObj ? gridObj.leverageMix : null
+            source: gridObj ? gridObj.source : null,
+            coin: gridObj ? gridObj.coin : null,
+            snapshotOnly: gridObj ? gridObj.snapshotOnly : false
         };
         if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
         if (!Array.isArray(path) || path.length === 0) {
@@ -869,7 +693,7 @@
 
     var HAS_DOM = (typeof window !== 'undefined' && typeof document !== 'undefined');
     var FETCH_TIMEOUT_MS = 10000;
-    var POLL_MS = 15000;          // refresh OI/LS/depth
+    var POLL_MS = 15000;          // refresh grid posisi + garis wallet
     var HL_POLL_MS = 60000;       // refresh garis likuidasi wallet bandar
     var EVENT_TTL_MS = 10 * 60 * 1000;
     var MAX_EVENTS = 200;
@@ -913,276 +737,6 @@
         try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
     }
 
-    /* ------ Sumber data OI: agregasi multi-venue (publik, tanpa key) ----- */
-    /* Tiap venue = 1 fetcher yang mengembalikan {source, rows:[{t, usd}]}
-     * atau reject bila venue itu gagal — fetchOiHistory menggabungkan yang
-     * berhasil via mergeOiSeries dan TIDAK PERNAH gagal total selama >= 1
-     * venue merespons (>= 10 titik). Verifikasi endpoint 30 Nov 2026:
-     *   Binance: /futures/data/openInterestHist (sumOpenInterestValue, USD).
-     *     CATATAN: path /fapi/v1/openInterestHist mengembalikan 404 HTML
-     *     lewat egress SOCKS NL (klines + LS ratio di host yang sama jalan),
-     *     jadi /futures/data dipakai primer, /fapi/v1 hanya fallback.
-     *     Direct dari VM: 451 geoblock; dari browser user (ID) jalan.
-     *   Bybit: /v5/market/open-interest, openInterest (BTC) x harga -> USD.
-     *     Direct dari VM: diblokir CloudFront (country); via SOCKS NL jalan.
-     *   OKX: /rubik/stat/contracts/open-interest-history, oiUsd langsung.
-     *     Direct dari VM jalan. (Path /public/open-interest-history 404 —
-     *     jangan pakai.)
-     *   Bitget: /api/v3/market/open-interest-history, openInterestValue
-     *     (USD). v2 TIDAK punya endpoint ini (404). Timestamp-nya AKHIR
-     *     periode (dokumen resmi) -> dikurangi 1 bucket (900 dtk) supaya
-     *     sejajar awal-periode venue lain. CATATAN: endpoint ini hanya
-     *     mengembalikan 30 bar terakhir (7,5 jam; param limit diabaikan) —
-     *     mergeOiSeries menanganinya via backfill/forward-fill.
-     *   HTX: /linear-swap-api/v1/swap_his_open_interest, amount_type=1,
-     *     field `value` (USD). Tanpa amount_type -> error 1066.
-     * Venue lain (Gate/BingX/MEXC/KuCoin/Bitunix/Hotcoin/Crypto.com/
-     * WhiteBIT/Deribit/Bitfinex/Kraken/Aster/Hyperliquid/Lighter) TIDAK
-     * punya endpoint OI-history publik tanpa key — lihat header file.
-     * Rasio long/short: Binance topLongShortPositionRatio (posisi top
-     * trader, tertimbang ukuran — primer sejak lane C) -> Binance
-     * globalLongShortAccountRatio -> Bybit account-ratio (fetchLsRatio);
-     * agregasi rasio antar-venue di luar scope lane ini. */
-
-    function oiBase(symbol) {
-        var s = String(symbol || '').toUpperCase();
-        return s.replace(/USDT$/, '').replace(/USD$/, '') || 'BTC';
-    }
-
-    function parseBinanceOiRows(rows) {
-        if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_OI');
-        var out = [];
-        for (var i = 0; i < rows.length; i++) {
-            var v = num(rows[i].sumOpenInterestValue, NaN);
-            var t = Math.floor(num(rows[i].timestamp) / 1000);
-            if (Number.isFinite(v) && t > 0) out.push({ t: t, usd: v });
-        }
-        if (out.length < 10) throw new Error('OI_TOO_SHORT');
-        return out;
-    }
-
-    function fetchOiVenueBinance(symbol) {
-        var u1 = 'https://fapi.binance.com/futures/data/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
-        var u2 = 'https://fapi.binance.com/fapi/v1/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
-        return fetchJson(u1).then(parseBinanceOiRows).catch(function () {
-            return fetchJson(u2).then(parseBinanceOiRows);
-        }).then(function (out) { return { source: 'Binance', rows: out }; });
-    }
-
-    function fetchOiVenueBybit(symbol, refPrice) {
-        var burl = 'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=' + symbol + '&intervalTime=15min&limit=200';
-        return fetchJson(burl).then(function (j) {
-            var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
-            if (!list || list.length === 0) throw new Error('BYBIT_OI_EMPTY');
-            if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_OI_' + j.retCode);
-            var out = [];
-            for (var i = 0; i < list.length; i++) {
-                var btc = num(list[i].openInterest, NaN);
-                var t = Math.floor(num(list[i].timestamp) / 1000);
-                if (Number.isFinite(btc) && t > 0 && refPrice > 0) out.push({ t: t, usd: btc * refPrice });
-            }
-            out.sort(function (a, b) { return a.t - b.t; });
-            if (out.length < 10) throw new Error('OI_TOO_SHORT');
-            return { source: 'Bybit', rows: out };
-        });
-    }
-
-    function fetchOiVenueOkx(symbol) {
-        var inst = oiBase(symbol) + '-USDT-SWAP';
-        var url = 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instType=SWAP&instId=' + inst + '&period=15m&limit=100';
-        return fetchJson(url).then(function (j) {
-            if (!j || j.code !== '0' || !Array.isArray(j.data) || j.data.length === 0) throw new Error('OKX_OI_EMPTY');
-            var out = [];
-            for (var i = 0; i < j.data.length; i++) {
-                var r = j.data[i]; // [tsMs, oi, oiCcy, oiUsd]
-                if (!Array.isArray(r) || r.length < 4) continue;
-                var usd = num(r[3], NaN);
-                var t = Math.floor(num(r[0]) / 1000);
-                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
-            }
-            out.sort(function (a, b) { return a.t - b.t; });
-            if (out.length < 10) throw new Error('OI_TOO_SHORT');
-            return { source: 'OKX', rows: out };
-        });
-    }
-
-    function fetchOiVenueBitget(symbol) {
-        var url = 'https://api.bitget.com/api/v3/market/open-interest-history?symbol=' + symbol + '&period=15m';
-        return fetchJson(url).then(function (j) {
-            var list = j && j.data && Array.isArray(j.data.list) ? j.data.list : null;
-            if (!list || list.length === 0) throw new Error('BITGET_OI_EMPTY');
-            if (j.code !== '00000' && j.code !== 0) throw new Error('BITGET_OI_' + j.code);
-            var out = [];
-            for (var i = 0; i < list.length; i++) {
-                var usd = num(list[i].openInterestValue, NaN);
-                // Timestamp Bitget = AKHIR periode -> geser ke awal periode.
-                var t = Math.floor(num(list[i].timestamp) / 1000) - 900;
-                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
-            }
-            out.sort(function (a, b) { return a.t - b.t; });
-            if (out.length < 10) throw new Error('OI_TOO_SHORT');
-            return { source: 'Bitget', rows: out };
-        });
-    }
-
-    function fetchOiVenueHtx(symbol) {
-        var cc = oiBase(symbol) + '-USDT';
-        var url = 'https://api.hbdm.com/linear-swap-api/v1/swap_his_open_interest?contract_code=' + cc + '&period=15min&size=100&amount_type=1';
-        return fetchJson(url).then(function (j) {
-            var tick = j && j.data && Array.isArray(j.data.tick) ? j.data.tick : null;
-            if (!tick || tick.length === 0) throw new Error('HTX_OI_EMPTY');
-            if (j.status !== 'ok') throw new Error('HTX_OI_' + j.status);
-            var out = [];
-            for (var i = 0; i < tick.length; i++) {
-                var usd = num(tick[i].value, NaN);
-                var t = Math.floor(num(tick[i].ts) / 1000);
-                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
-            }
-            out.sort(function (a, b) { return a.t - b.t; });
-            if (out.length < 10) throw new Error('OI_TOO_SHORT');
-            return { source: 'HTX', rows: out };
-        });
-    }
-
-    // Registry venue OI (urutan = prioritas tampil di source line).
-    var OI_VENUES = [
-        { key: 'Binance', fetch: function (symbol, refPrice) { return fetchOiVenueBinance(symbol); } },
-        { key: 'Bybit', fetch: function (symbol, refPrice) { return fetchOiVenueBybit(symbol, refPrice); } },
-        { key: 'OKX', fetch: function (symbol, refPrice) { return fetchOiVenueOkx(symbol); } },
-        { key: 'Bitget', fetch: function (symbol, refPrice) { return fetchOiVenueBitget(symbol); } },
-        { key: 'HTX', fetch: function (symbol, refPrice) { return fetchOiVenueHtx(symbol); } }
-    ];
-
-    // OI 15m TERAGREGASI -> {source (venue kontributor, dipisah '+'),
-    // rows:[{t, usd}], venues:[...], perVenue:{label:{points,firstUsd,lastUsd}}}.
-    // Tiap venue gagal sendiri-sendiri; total gagal hanya bila SEMUA venue
-    // gagal / terlalu pendek — chart tetap jalan selama >= 1 venue merespons.
-    function fetchOiHistory(symbol, refPrice) {
-        var jobs = OI_VENUES.map(function (v) {
-            return v.fetch(symbol, refPrice).then(function (r) { return r; }, function () { return null; });
-        });
-        return Promise.all(jobs).then(function (results) {
-            var ok = [];
-            for (var i = 0; i < results.length; i++) {
-                if (results[i] && Array.isArray(results[i].rows) && results[i].rows.length >= 10) ok.push(results[i]);
-            }
-            if (ok.length === 0) throw new Error('OI_ALL_VENUES_FAILED');
-            var merged = mergeOiSeries(ok);
-            if (merged.rows.length < 10) throw new Error('OI_TOO_SHORT');
-            return {
-                source: merged.venues.join('+'),
-                rows: merged.rows,
-                venues: merged.venues,
-                perVenue: merged.perVenue
-            };
-        });
-    }
-
-    // Klines 15m 7 hari (672 bar) untuk histogram standing OI.
-    // Binance limit 672 -> Bybit limit 672 -> OKX limit 300 (~3,1 hari).
-    // Gagal semua = reject; pemanggil fallback ke candle 24 jam.
-    function fetchCandles7d(symbol) {
-        var burl = 'https://fapi.binance.com/fapi/v1/klines?symbol=' + symbol + '&interval=15m&limit=672';
-        return fetchJson(burl).then(function (rows) {
-            var out = normalizeKlines(rows);
-            if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
-            return { source: 'Binance', rows: out };
-        }).catch(function () {
-            var yurl = 'https://api.bybit.com/v5/market/kline?category=linear&symbol=' + symbol + '&interval=15&limit=672';
-            return fetchJson(yurl).then(function (j) {
-                var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
-                if (!list || list.length === 0) throw new Error('BYBIT_KLINE7D_EMPTY');
-                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_KLINE7D_' + j.retCode);
-                var rows = [];
-                for (var i = 0; i < list.length; i++) {
-                    var e = list[i];
-                    if (!Array.isArray(e) || e.length < 6) continue;
-                    rows.push([Number(e[0]), String(e[1]), String(e[2]), String(e[3]), String(e[4]), String(e[5])]);
-                }
-                rows.sort(function (a, b) { return a[0] - b[0]; });
-                var out = normalizeKlines(rows);
-                if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
-                return { source: 'Bybit', rows: out };
-            });
-        }).catch(function () {
-            var inst = oiBase(symbol) + '-USDT-SWAP';
-            var ourl = 'https://www.okx.com/api/v5/market/candles?instId=' + inst + '&bar=15m&limit=300';
-            return fetchJson(ourl).then(function (j) {
-                if (!j || j.code !== '0' || !Array.isArray(j.data) || j.data.length === 0) throw new Error('OKX_KLINE7D_EMPTY');
-                // OKX: [tsMs, open, high, low, close, vol, volCcy, volCcyQuote, confirm]
-                var rows = [];
-                for (var i = 0; i < j.data.length; i++) {
-                    var r = j.data[i];
-                    if (!Array.isArray(r) || r.length < 6) continue;
-                    rows.push([Number(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4]), String(r[5])]);
-                }
-                rows.sort(function (a, b) { return a[0] - b[0]; });
-                var out = normalizeKlines(rows);
-                if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
-                return { source: 'OKX', rows: out };
-            });
-        });
-    }
-
-    // Rasio long/short 15m -> [{t, longPct}].
-    // PRIMER (sejak lane C, 30 Nov 2026): Binance topLongShortPositionRatio —
-    // pangsa POSISI long/short top 20% akun bermargin terbesar, TERTIMBANG
-    // UKURAN POSISI. Dokumen Binance: "Long Position % = Long positions of
-    // top traders / Total open positions of top traders" (field JSON-nya
-    // tetap bernama longAccount). Ini satu-satunya rasio publik yang
-    // mengukur UANG, bukan kepala — yang dibutuhkan untuk membagi OI
-    // (notional) ke long/short. Efek terukur pada fixture lane A (OI
-    // 5-venue + standing, harga ~$59.406): split grid 76,1/23,9 ->
-    // 66,7/33,3; top long $91,47M -> $80,21M @ 58.718, top short
-    // $25,38M -> $35,25M @ 61.006 (ref Coinglass Model 1 19:19 WIB:
-    // ~$53,81M @ 58.820 / ~$59,58M @ 61.228 — masih timpang, tapi membaik
-    // di kedua sisi; level tetap dalam 0,4% dari Coinglass).
-    // BATAS YANG DICATAT JUJUR: ini subgroup top trader Binance saja,
-    // bukan seluruh pasar — rasio ukuran seluruh pasar selalu 1 (setiap
-    // long ada short-nya), jadi angka ini BUKAN pangsa notional pasar.
-    // Fallback berurutan: globalLongShortAccountRatio (pangsa AKUN long)
-    // -> Bybit account-ratio (buyRatio, pangsa akun). Agregasi rasio
-    // antar-venue di luar scope; source dicatat di S.lsSource supaya
-    // legend bisa menyebutkannya.
-    function parseBinanceLsRows(rows) {
-        if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_LS');
-        var out = [];
-        for (var i = 0; i < rows.length; i++) {
-            var lp = num(rows[i].longAccount, NaN);
-            var t = Math.floor(num(rows[i].timestamp) / 1000);
-            if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
-        }
-        if (out.length < 10) throw new Error('LS_TOO_SHORT');
-        return out;
-    }
-    function fetchLsRatio(symbol) {
-        var posUrl = 'https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=' + symbol + '&period=15m&limit=100';
-        var acctUrl = 'https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=' + symbol + '&period=15m&limit=100';
-        return fetchJson(posUrl).then(function (rows) {
-            return { source: 'Binance (posisi top trader)', rows: parseBinanceLsRows(rows) };
-        }).catch(function () {
-            return fetchJson(acctUrl).then(function (rows) {
-                return { source: 'Binance (akun)', rows: parseBinanceLsRows(rows) };
-            });
-        }).catch(function () {
-            var burl = 'https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=' + symbol + '&period=15min&limit=100';
-            return fetchJson(burl).then(function (j) {
-                var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
-                if (!list || list.length === 0) throw new Error('BYBIT_LS_EMPTY');
-                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_LS_' + j.retCode);
-                var out = [];
-                for (var i = 0; i < list.length; i++) {
-                    var lp = num(list[i].buyRatio, NaN);
-                    var t = Math.floor(num(list[i].timestamp) / 1000);
-                    if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
-                }
-                out.sort(function (a, b) { return a.t - b.t; });
-                if (out.length < 10) throw new Error('LS_TOO_SHORT');
-                return { source: 'Bybit (akun)', rows: out };
-            });
-        });
-    }
-
     // Klines 15m -> [{time, open, high, low, close, vol}]. Dipakai hanya bila
     // AppState.candles bukan 15m / kurang dari 96 bar (heatmap selalu 15m).
     function fetchKlines15m(symbol) {
@@ -1224,38 +778,6 @@
             out.push({ time: t, open: o, high: h, low: l, close: c, vol: Number(r[5]) || 0 });
         }
         return out;
-    }
-
-    // Order book -> {bidUsd, askUsd} dalam +-2% dari mark. Hanya statistik
-    // legend; TIDAK dicampur ke grid likuidasi (order resting != likuidasi).
-    function fetchDepthBand(symbol, mark) {
-        if (!(mark > 0)) return Promise.resolve(null);
-        var lo = mark * 0.98, hi = mark * 1.02;
-        var url = 'https://fapi.binance.com/fapi/v1/depth?symbol=' + symbol + '&limit=100';
-        return fetchJson(url).then(function (j) {
-            if (!j || !Array.isArray(j.bids) || !Array.isArray(j.asks)) throw new Error('DEPTH_EMPTY');
-            return sumBand(j.bids, j.asks, lo, hi);
-        }).catch(function () {
-            var burl = 'https://api.bybit.com/v5/market/orderbook?category=linear&symbol=' + symbol + '&limit=50';
-            return fetchJson(burl).then(function (j) {
-                var r = j && j.result ? j.result : null;
-                if (!r || !Array.isArray(r.b) || !Array.isArray(r.a)) throw new Error('BYBIT_DEPTH_EMPTY');
-                return sumBand(r.b, r.a, lo, hi);
-            }).catch(function () { return null; });
-        });
-    }
-
-    function sumBand(bids, asks, lo, hi) {
-        var bid = 0, ask = 0;
-        for (var i = 0; i < bids.length; i++) {
-            var p = num(bids[i][0], NaN), q = num(bids[i][1], NaN);
-            if (Number.isFinite(p) && Number.isFinite(q) && p >= lo && p <= hi) bid += p * q;
-        }
-        for (var j = 0; j < asks.length; j++) {
-            var p2 = num(asks[j][0], NaN), q2 = num(asks[j][1], NaN);
-            if (Number.isFinite(p2) && Number.isFinite(q2) && p2 >= lo && p2 <= hi) ask += p2 * q2;
-        }
-        return { bidUsd: bid, askUsd: ask };
     }
 
     /* ---------- Hyperliquid: harga likuidasi PASTI wallet bandar ---------- */
@@ -1361,23 +883,17 @@
                 clusters: [],
                 hlLines: [],
                 events: [],
-                depthBand: null,
-                source: null,
-                lsSource: null,    // sumber rasio long/short (refresh terakhir)
-                venues: [],        // venue OI yang berkontribusi (refresh terakhir)
-                perVenueOi: null,  // {venue: {points, firstUsd, lastUsd}}
-                standing: null,    // {notional, longUsd, shortUsd, ...} seed standing OI
-                levData: null,     // hasil parseHlLeverageData (cache 5 mnt)
-                levFetchedAt: 0,   // ms terakhir fetch file leverage
-                levMix: null,      // mix efektif untuk pair saat ini
-                levMixSource: 'builtin', // 'sampled[:COIN]' | 'builtin'
-                levStatus: 'missing',    // ok | thin | stale | invalid | missing
-                verifiedLiq: [],   // [{side, price, notionalUsd, count}] band liqPx sampel
+                posData: null,     // hasil parseHlPositionsData (cache 5 mnt)
+                posFetchedAt: 0,   // ms terakhir fetch file posisi
+                posStatus: 'missing', // ok | thin | stale | invalid | missing
+                posCoins: [],      // koin ter-cover file (refresh terakhir)
+                coinCovered: false, // koin chart ada di file posisi
+                posSnapshotOnly: false, // histori < 2 entri -> kolom snapshot saja
                 sweepPath: null,       // [{t, lo, hi}] rentang harga pasca-grid
                 sweptCount: 0,         // sel yang terhapus karena tersapu
                 renderThreshold: 0.85, // ambang tampil sel (log-normalisasi)
                 renderThresholdUsd: 0, // nilai dolar pada ambang tampil
-                status: 'idle', // idle | loading | ok | error
+                status: 'idle', // idle | loading | ok | error | unavailable
                 errorMsg: '',
                 updatedAt: 0,
                 pollTimer: null,
@@ -1475,8 +991,8 @@
                     btn.type = 'button';
                     btn.id = 'liq-toggle';
                     btn.setAttribute('aria-pressed', S.visible ? 'true' : 'false');
-                    btn.setAttribute('aria-label', 'Peta Panas Likuidasi (estimasi) — nyalakan/matikan');
-                    btn.setAttribute('title', 'Peta Panas Likuidasi — estimasi dari OI publik (bukan data Coinglass)');
+                    btn.setAttribute('aria-label', 'Peta Panas Likuidasi (posisi nyata Hyperliquid) — nyalakan/matikan');
+                    btn.setAttribute('title', 'Peta Panas Likuidasi — posisi nyata Hyperliquid (bukan data Coinglass)');
                     // Ikon saja, tanpa teks: pill "Heatmap Aktif" menutupi
                     // chart dan tidak berguna (status terlihat dari legend).
                     btn.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="10" width="4" height="8" rx="1" fill="#4c1d95"/><rect x="8" y="6" width="4" height="12" rx="1" fill="#22d3ee"/><rect x="14" y="2" width="4" height="16" rx="1" fill="#facc15"/></svg>';
@@ -1609,29 +1125,71 @@
                 return null;
             }
 
-            /* ---------- data leverage terukur (Hyperliquid, lane 3) ---------- */
+            /* ---------- data posisi nyata (Hyperliquid, HL-only) ---------- */
 
-            // Fetch data/hyperliquid-leverage.json (cache 5 menit — file
+            // Fetch data/hyperliquid-positions.json (cache 5 menit — file
             // berubah tiap 10 menit; refresh() jalan tiap 15 dtk, jadi
-            // tanpa cache ini akan men-download ~300 KB berkali-kali).
-            // Gagal total (404 / network) BUKAN error: status 'missing'
-            // -> mix asumsi bawaan, tanpa pesan error di UI (schema §7.1).
-            function fetchHlLeverage() {
+            // tanpa cache ini akan men-download file berkali-kali).
+            // Gagal total (404 / network) BUKAN error chart: status
+            // 'missing' -> state jujur "data tidak tersedia", tanpa grid.
+            function fetchHlPositions() {
                 var now = Date.now();
-                if (S.levData && (now - S.levFetchedAt) < 5 * 60 * 1000) {
-                    return Promise.resolve(S.levData);
+                if (S.posData && (now - S.posFetchedAt) < 5 * 60 * 1000) {
+                    return Promise.resolve(S.posData);
                 }
-                return fetchJson(HL_LEVERAGE_URL, { cache: 'no-store' }).then(function (doc) {
-                    var parsed = parseHlLeverageData(doc, Date.now());
-                    S.levData = parsed;
-                    S.levFetchedAt = Date.now();
+                return fetchJson(HL_POSITIONS_URL, { cache: 'no-store' }).then(function (doc) {
+                    var parsed = parseHlPositionsData(doc, Date.now());
+                    S.posData = parsed;
+                    S.posFetchedAt = Date.now();
                     return parsed;
                 }).catch(function () {
-                    var parsed = hlEmptyResult('missing', 'file tidak ada / gagal fetch');
-                    S.levData = parsed;
-                    S.levFetchedAt = Date.now();
+                    var parsed = hlPosEmptyResult('missing', 'file tidak ada / gagal fetch');
+                    S.posData = parsed;
+                    S.posFetchedAt = Date.now();
                     return parsed;
                 });
+            }
+
+            function posUnavailableReason(pos) {
+                if (!pos) return 'file data posisi tidak ada';
+                if (pos.status === 'stale') return 'data posisi Hyperliquid basi (' + (pos.reason || '') + ')';
+                if (pos.status === 'thin') return 'sampel posisi Hyperliquid tipis (' + (pos.reason || '') + ')';
+                if (pos.status === 'invalid') return 'file data posisi rusak (' + (pos.reason || '') + ')';
+                if (pos.status === 'missing') return 'file data posisi tidak ada';
+                return pos.reason || 'data posisi tidak tersedia';
+            }
+
+            // Rentang harga yang sedang terlihat di chart (LWC priceScale),
+            // supaya klaster maks + pill-nya selalu duduk di garis yang
+            // terlihat. Fallback: ±5% dari harga saat ini.
+            function visiblePriceRange(px) {
+                try {
+                    var cs = getCandleSeries();
+                    if (cs && typeof cs.priceScale === 'function') {
+                        var ps = cs.priceScale();
+                        if (ps && typeof ps.getVisibleRange === 'function') {
+                            var r = ps.getVisibleRange();
+                            if (r && Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from) {
+                                return { minPrice: r.from, maxPrice: r.to };
+                            }
+                        }
+                    }
+                } catch (e) { /* fallback di bawah */ }
+                if (px > 0) return { minPrice: px * 0.95, maxPrice: px * 1.05 };
+                return null;
+            }
+
+            function setUnavailable(reason) {
+                S.grid = null;
+                S.clusters = [];
+                S.coinCovered = false;
+                S.status = 'unavailable';
+                S.errorMsg = reason;
+                S.updatedAt = Date.now();
+                clearPriceLines();
+                renderLegend();
+                markDirty();
+                return false;
             }
 
             function refresh() {
@@ -1640,7 +1198,6 @@
                 S.status = 'loading';
                 renderLegend();
                 var pair = S.pair;
-                var price = currentPrice();
                 var candlesP = (function () {
                     var c = pickCandles();
                     if (c) return Promise.resolve({ source: 'chart', rows: c });
@@ -1648,62 +1205,40 @@
                 })();
                 return Promise.all([
                     candlesP,
-                    fetchOiHistory(pair, price > 0 ? price : NaN),
-                    fetchLsRatio(pair).catch(function () { return { source: '—', rows: [] }; }),
-                    fetchDepthBand(pair, price > 0 ? price : NaN).catch(function () { return null; }),
-                    fetchCandles7d(pair).catch(function () { return null; }),
-                    fetchHlLeverage()
+                    fetchHlPositions()
                 ]).then(function (parts) {
                     if (session !== S.session) return false;
                     var candles = parts[0].rows;
-                    var oiRes = parts[1];
-                    var oi = oiRes.rows;
-                    var ls = parts[2].rows;
-                    S.lsSource = parts[2].source || null;
-                    S.depthBand = parts[3];
-                    S.source = oiRes.source;
-                    // Venue yang benar-benar berkontribusi (untuk legend —
-                    // lane UI membaca daftar ini dari getState()).
-                    S.venues = oiRes.venues || [];
-                    S.perVenueOi = oiRes.perVenue || null;
-                    // Standing OI: total OI agregasi pada awal jendela
-                    // (nilai terakhir <= open candle pertama; bila tidak
-                    // ada, titik OI pertama yang tersedia).
-                    var standingOi = 0;
-                    if (candles.length > 0 && oi.length > 0) {
-                        var t0 = candles[0].time;
-                        var sv = NaN;
-                        for (var oiI = 0; oiI < oi.length; oiI++) {
-                            if (oi[oiI].t <= t0) sv = oi[oiI].usd;
-                            else break;
-                        }
-                        if (!Number.isFinite(sv)) sv = oi[0].usd;
-                        if (sv > 0) standingOi = sv;
-                    }
-                    // Histogram standing: candle 7 hari bila fetch-nya
-                    // berhasil (>= 100 bar), fallback candle 24 jam.
-                    var histCandles = candles;
-                    var hist7d = parts[4];
-                    if (hist7d && Array.isArray(hist7d.rows) && hist7d.rows.length >= 100) {
-                        histCandles = hist7d.rows;
-                    }
-                    // Leverage terukur (lane 3): mix sampel Hyperliquid
-                    // bila file segar + memadai, else mix asumsi bawaan.
-                    // Overlay liqPx terverifikasi hanya bila status 'ok'.
-                    var lev = parts[5] || null;
-                    var levFor = hlMixForCoin(lev, S.base);
-                    S.levData = lev;
-                    S.levStatus = lev ? lev.status : 'missing';
-                    S.levMix = levFor.mix;
-                    S.levMixSource = levFor.source;
-                    S.verifiedLiq = hlLiqBands(lev, S.base);
-                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls, standingOi: standingOi, historyCandles: histCandles, leverageMix: S.levMix });
-                    S.standing = grid.standing || null;
-                    if (!grid || !grid.longGrid || grid.buckets < 10) {
-                        throw new Error('GRID_TOO_SHORT');
-                    }
+                    var pos = parts[1] || null;
+                    S.posData = pos;
+                    S.posStatus = pos ? pos.status : 'missing';
+                    S.posCoins = (pos && pos.coins) ? pos.coins.slice() : [];
                     var px = currentPrice();
                     if (!(px > 0) && candles.length > 0) px = candles[candles.length - 1].close;
+                    // Data tak layak (basi/tipis/hilang/rusak) -> state jujur,
+                    // tanpa grid. TIDAK ada fallback ke model lama.
+                    if (!pos || pos.status !== 'ok') {
+                        return setUnavailable(posUnavailableReason(pos));
+                    }
+                    // Koin tak ter-cover file -> state jujur, tanpa grid.
+                    if (!hlCoinCovered(pos, S.base)) {
+                        return setUnavailable('Data posisi nyata tidak tersedia untuk ' + S.base + ' (tidak ter-cover file sampel)');
+                    }
+                    var mark = (pos.markPrices && num(pos.markPrices[S.base], NaN)) || NaN;
+                    if (!(px > 0)) px = mark;
+                    if (!(px > 0)) {
+                        return setUnavailable('Harga mark tidak tersedia untuk ' + S.base);
+                    }
+                    var entry = pos.positions[S.base];
+                    var hist = (pos.history && pos.history[S.base]) || [];
+                    var grid = buildHlGrid({
+                        coin: S.base, positions: entry, history: hist,
+                        markPrice: px, lo: px * 0.65, hi: px * 1.35,
+                        snapshotTime: Math.floor((pos.generatedAtMs || Date.now()) / 1000)
+                    });
+                    if (!grid || !grid.longGrid || grid.buckets < 1) {
+                        return setUnavailable('Grid posisi nyata kosong untuk ' + S.base);
+                    }
                     // Sweep expiry: buang sel yang levelnya sudah dilewati
                     // harga setelah terbentuk (likuidasinya sudah diambil);
                     // callout maks dihitung ulang dari sel yang tersisa.
@@ -1714,7 +1249,9 @@
                     S.sweepPath = path;
                     S.grid = sweepGrid(grid, path);
                     S.sweptCount = S.grid.swept || 0;
-                    S.clusters = topClusters(S.grid, px, 1);
+                    S.posSnapshotOnly = !!grid.snapshotOnly;
+                    S.coinCovered = true;
+                    S.clusters = topClusters(S.grid, px, 1, visiblePriceRange(px), 'max');
                     S.status = 'ok';
                     S.updatedAt = Date.now();
                     updateClusterLines(px);
@@ -1730,6 +1267,7 @@
                     return false;
                 });
             }
+
 
             function refreshHl() {
                 if (!S.visible) return Promise.resolve([]);
@@ -1985,33 +1523,6 @@
                         ctx.strokeStyle = 'rgba(255,255,255,0.85)';
                         ctx.stroke();
                     }
-                    // Band likuidasi TERVERIFIKASI (sampel Hyperliquid, bukan
-                    // model): wajik kecil di tepi kanan plot pada harga band.
-                    // Maks 8 band terkuat; sengaja BUKAN garis harga supaya
-                    // tidak menutupi candle dan tidak dikira garis wallet HL.
-                    var vBands = Array.isArray(S.verifiedLiq)
-                        ? S.verifiedLiq.slice().sort(function (a, b) { return b.notionalUsd - a.notionalUsd; }).slice(0, 8)
-                        : [];
-                    for (var vb = 0; vb < vBands.length; vb++) {
-                        var v = vBands[vb];
-                        var vy = null;
-                        try { vy = cs.priceToCoordinate(v.price); } catch (e2) {}
-                        if (vy == null || vy < 0 || vy > plotH) continue;
-                        var vx = plotW - 10;
-                        ctx.beginPath();
-                        ctx.moveTo(vx, vy - 5);
-                        ctx.lineTo(vx + 5, vy);
-                        ctx.lineTo(vx, vy + 5);
-                        ctx.lineTo(vx - 5, vy);
-                        ctx.closePath();
-                        ctx.fillStyle = v.side === 'long'
-                            ? 'rgba(34,197,94,0.95)'
-                            : 'rgba(239,68,68,0.95)';
-                        ctx.fill();
-                        ctx.lineWidth = 1;
-                        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-                        ctx.stroke();
-                    }
                 }
                 positionOverlays(c, cs);
                 S.dirty = false;
@@ -2186,7 +1697,7 @@
                 try { y = cs.priceToCoordinate(cl.price); } catch (e) {}
                 if (y == null) { pillEl.classList.add('is-hidden'); return null; }
                 pillEl.classList.remove('is-hidden');
-                pillEl.textContent = label + ' ' + formatUsdCompact(cl.value) + ' (estimasi)';
+                pillEl.textContent = label + ' ' + formatUsdCompact(cl.value);
                 // Jangkar: horizontal = kolom waktu tempat klaster itu
                 // paling kuat; vertikal = level harganya. Ukuran diukur
                 // nyata (offsetWidth/Height) supaya tabrakan bisa dihitung.
@@ -2234,6 +1745,10 @@
                     leg.innerHTML = '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia (' + escapeHtml(S.errorMsg || 'gagal memuat') + '). Chart tetap jalan; coba lagi nanti.</span>';
                     return;
                 }
+                if (S.status === 'unavailable') {
+                    leg.innerHTML = '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia: ' + escapeHtml(S.errorMsg || 'data posisi Hyperliquid tidak tersedia') + '. Chart tetap jalan.</span>';
+                    return;
+                }
                 if (S.status === 'ok' && S.grid) {
                     var maxCl = null;
                     if (Array.isArray(S.clusters)) {
@@ -2242,68 +1757,50 @@
                         }
                     }
                     var maxLabel = maxCl ? formatUsdCompact(maxCl.value) : '$0';
-                    var depthTxt = '';
-                    if (S.depthBand) {
-                        depthTxt = ' <span class="liq-legend-sep">·</span> Order book ±2%: bid ' + formatUsdCompact(S.depthBand.bidUsd)
-                            + ' / ask ' + formatUsdCompact(S.depthBand.askUsd);
-                    }
                     var thrPct = Math.round((S.renderThreshold || 0.85) * 100);
                     var thrUsd = formatUsdCompact(S.renderThresholdUsd || 0);
-                    // Model 1 = SATU-SATUNYA model yang ada: OI agregasi
-                    // multi-venue + standing OI + dOI 24 jam, split long/
-                    // short pakai rasio posisi top trader Binance, dipetakan
-                    // ke harga likuidasi lewat LEVERAGE_MIX. Tidak ada
-                    // Model 2/3 — jangan dipalsukan di UI (lihat laporan
-                    // lane C untuk apa yang dibutuhkan Model 2/3).
+                    // TIDAK ada lagi "Model 1": grid ini BUKAN estimasi dari
+                    // OI — tiap sel = dolar posisi nyata sampel Hyperliquid.
                     // Ujung kiri bar = ambang gambar (>=85%), BUKAN 0%:
                     // sel di bawah ambang memang tidak digambar, jadi
                     // label 0% akan salah.
-                    var modelTip = 'Model 1 (satu-satunya model): estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti. Hanya klaster di atas ambang ' + thrPct + '% yang digambar. Split long/short: ' + (S.lsSource || '—') + '.';
-                    // Leverage (lane 3): sumbernya dilabeli JUJUR di legend.
-                    // Bila data sampel live, tooltip ikut menjelaskan skew-nya:
-                    // mix HL dipakai untuk semua venue karena OI diagregasi
-                    // dan porsi HL per venue tidak diketahui.
-                    var lev = S.levData;
-                    var levTxt = '';
-                    if (lev && (lev.status === 'ok' || lev.status === 'thin')) {
-                        var nW = lev.sample ? lev.sample.walletsWithPositions : 0;
-                        var nP = lev.sample ? lev.sample.positionsTotal : 0;
-                        var upd = lev.generatedAtMs ? formatClock(lev.generatedAtMs).slice(0, 5) : '—';
-                        var meth = lev.method === 'leaderboard-stratified' ? 'leaderboard'
-                            : (lev.method === 'recentTrades-discovery' ? 'recentTrades' : (lev.method || 'sampel'));
-                        levTxt = ' · Leverage: data Hyperliquid (' + meth + ', n=' + nW + ' wallet / ' + nP + ' posisi, ' + upd + ')';
-                        if (lev.status === 'thin') levTxt += ' — sampel tipis, klaster liqPx tidak dipakai';
-                        if (lev.stopLoss && lev.stopLoss.stopLossOrders === 0) {
-                            levTxt += ' · Stop-loss: 0 order di sampel (tidak digambar)';
+                    var pos = S.posData;
+                    var nW = pos && pos.sample ? pos.sample.walletsWithPositions : 0;
+                    var nP = pos && pos.sample ? pos.sample.positionsTotal : 0;
+                    var upd = pos && pos.generatedAtMs ? formatClock(pos.generatedAtMs) : '—';
+                    var meth = pos && pos.method === 'leaderboard-stratified' ? 'leaderboard'
+                        : (pos && pos.method === 'recentTrades-discovery' ? 'recentTrades'
+                        : (pos && pos.method) || 'sampel');
+                    var slTxt = '';
+                    if (pos && pos.stopLoss) {
+                        if (pos.stopLoss.stopLossOrders > 0) {
+                            slTxt = ' · Stop-loss: ' + pos.stopLoss.stopLossOrders + ' order di sampel (belum digambar)';
+                        } else {
+                            slTxt = ' · Stop-loss: 0 order di sampel (tidak digambar)';
                         }
-                        var medTxt = (lev.sample && Number.isFinite(lev.sample.median)) ? ('median ' + lev.sample.median + 'x') : '';
-                        var meanTxt = (lev.sample && Number.isFinite(lev.sample.mean)) ? ('mean ' + lev.sample.mean + 'x') : '';
-                        modelTip += ' Leverage dari sampel Hyperliquid' +
-                            ((medTxt || meanTxt) ? ' (' + [medTxt, meanTxt].filter(Boolean).join(', ') + ')' : '') +
-                            '; dipakai untuk SEMUA venue karena OI diagregasi dan porsi HL per venue tidak diketahui — bila trader Binance/Bybit memakai leverage lebih tinggi/rendah, klaster bergeser. Wajik di tepi kanan = band likuidasi terverifikasi dari sampel (bukan model). Stop-loss: 0 order pemicu di sampel — lapisan SL tidak digambar.';
-                    } else if (lev && lev.status === 'stale') {
-                        levTxt = ' · Leverage: data Hyperliquid basi — pakai mix asumsi';
-                    } else {
-                        levTxt = ' · Leverage: mix asumsi (data Hyperliquid belum ada)';
                     }
-                    // Source line: HANYA venue yang benar-benar
-                    // berkontribusi di refresh terakhir (S.venues), bukan
-                    // daftar venue yang dicoba.
-                    var venueTxt = (S.venues && S.venues.length > 0)
-                        ? S.venues.join(' · ')
-                        : String(S.source || '').split('+').join(' · ');
-                    var standingTxt = '';
-                    if (S.standing && S.standing.notional > 0) {
-                        var stDays = Math.max(1, Math.round(num(S.standing.histDays, 0) || 0));
-                        standingTxt = ' · termasuk OI berdiri ' + stDays + ' hari';
+                    var snapTxt = S.posSnapshotOnly ? ' · Histori < 2 entri — hanya snapshot saat ini' : '';
+                    // Kejujuran cakupan (koreksi koordinator 30 Nov 2026):
+                    // posisi tanpa liquidationPx dieksklusi sampler dari
+                    // array positions dan TIDAK masuk grid — sebutkan
+                    // angkanya bila file melaporkannya (file 30 Nov 2026:
+                    // 83 dari 199 posisi, 41,7%).
+                    var exclTxt = '';
+                    if (pos && pos.sample && Number.isFinite(pos.sample.positionsExcludedNoLiqPx) &&
+                        pos.sample.positionsExcludedNoLiqPx > 0) {
+                        var exclTot = pos.sample.positionsTotal || 0;
+                        exclTxt = ' · ' + pos.sample.positionsExcludedNoLiqPx + ' dari ' + exclTot +
+                            ' posisi tanpa liquidationPx (tidak masuk grid)';
                     }
-                    leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(modelTip) + '">Peta Panas Likuidasi <span class="liq-legend-model">Model 1</span> · estimasi</span>'
+                    var tip = 'Posisi nyata Hyperliquid: tiap sel = jumlah dolar posisi sampel yang terlikuidasi bila harga menyentuh level itu. Sampel, bukan sensus — angka = porsi Hyperliquid saja, bukan seluruh market ' + S.base + '. Kolom = histori 10 menit + snapshot saat ini di kanan. Hanya klaster di atas ambang ' + thrPct + '% yang digambar.';
+                    leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(tip) + '">Peta Panas Likuidasi · Hyperliquid — posisi nyata</span>'
                         + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
-                        + '<span class="liq-legend-meta">Sumber OI: ' + escapeHtml(venueTxt) + standingTxt + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + escapeHtml(levTxt) + '</span>';
+                        + '<span class="liq-legend-meta">Hyperliquid — posisi nyata (sampel ' + nW + ' wallet / ' + nP + ' posisi, ' + escapeHtml(meth) + ', diperbarui ' + escapeHtml(upd) + ') · Angka = porsi Hyperliquid saja, bukan seluruh market ' + escapeHtml(S.base) + slTxt + snapTxt + exclTxt + '</span>';
                     return;
                 }
                 leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
             }
+
 
             /* ---------- lifecycle ---------- */
 
@@ -2338,7 +1835,7 @@
                         if (res.swept > 0) {
                             S.grid = res;
                             S.sweptCount = (S.sweptCount || 0) + res.swept;
-                            S.clusters = topClusters(S.grid, pxNow, 1);
+                            S.clusters = topClusters(S.grid, pxNow, 1, visiblePriceRange(pxNow), 'max');
                             S.updatedAt = Date.now();
                             updateClusterLines(pxNow);
                             renderLegend();
@@ -2365,15 +1862,12 @@
                 S.clusters = [];
                 S.hlLines = [];
                 S.hlLinesNear = [];
-                S.verifiedLiq = []; // band koin lama — diisi ulang refresh()
-                S.levMix = null;
-                S.levMixSource = 'builtin';
+                S.posData = null;
+                S.posStatus = 'missing';
+                S.posCoins = [];
+                S.coinCovered = false;
+                S.posSnapshotOnly = false;
                 S.events = [];
-                S.depthBand = null;
-                S.lsSource = null;
-                S.venues = [];
-                S.perVenueOi = null;
-                S.standing = null;
                 S.status = 'idle';
                 if (!attachChart()) {
                     // Chart belum siap (boot masih jalan) — lifecycle akan
@@ -2443,7 +1937,7 @@
                 getState: function () {
                     return {
                         visible: S.visible, pair: S.pair, status: S.status,
-                        source: S.source, updatedAt: S.updatedAt,
+                        source: 'hyperliquid-positions', updatedAt: S.updatedAt,
                         clusters: S.clusters, hlCount: S.hlLines.length,
                         // Garis likuidasi wallet HL (data asli, bukan
                         // estimasi) — label/side/liqPrice/notional saja.
@@ -2453,60 +1947,41 @@
                         events: S.events.length,
                         sweptCount: S.sweptCount || 0,
                         renderThreshold: S.renderThreshold,
-                        // Multi-venue OI (untuk legend — lane UI): hanya
-                        // venue yang benar-benar berkontribusi.
-                        venues: (S.venues || []).slice(),
-                        lsSource: S.lsSource || null,
-                        perVenueOi: S.perVenueOi || null,
-                        standingOiUsd: (S.standing && S.standing.notional) || 0,
-                        standing: S.standing || null,
-                        // Leverage terukur (lane 3): status file data, sumber
-                        // mix efektif, dan band liqPx terverifikasi (top 3).
-                        levStatus: S.levStatus || 'missing',
-                        levMixSource: S.levMixSource || 'builtin',
-                        levMix: (S.levMix || []).map(function (m) { return { lev: m.lev, w: m.w }; }),
-                        levSample: (S.levData && S.levData.sample) ? S.levData.sample : null,
-                        levMethod: (S.levData && S.levData.method) || null,
-                        levGeneratedAtMs: (S.levData && S.levData.generatedAtMs) || null,
-                        verifiedLiq: (S.verifiedLiq || []).slice().sort(function (a, b) { return b.notionalUsd - a.notionalUsd; }).slice(0, 3)
+                        // Posisi nyata Hyperliquid (sumber grid): status
+                        // file data, sampel, metode, koin ter-cover.
+                        posStatus: S.posStatus || 'missing',
+                        posSample: (S.posData && S.posData.sample) ? S.posData.sample : null,
+                        posMethod: (S.posData && S.posData.method) || null,
+                        posGeneratedAtMs: (S.posData && S.posData.generatedAtMs) || null,
+                        posCoins: (S.posCoins || []).slice(),
+                        coinCovered: !!S.coinCovered,
+                        posSnapshotOnly: !!S.posSnapshotOnly,
+                        gridSource: 'hyperliquid-positions',
+                        gridDropped: (S.grid && S.grid.dropped) ? S.grid.dropped : null
                     };
                 },
-                // exposed for tests
+                                // exposed for tests
                 _intensityColor: intensityColor
             };
         })();
     }
 
     return {
-        LEVERAGE_MIX: LEVERAGE_MIX,
-        MAINTENANCE_MARGIN: MAINTENANCE_MARGIN,
         BUCKETS_24H: BUCKETS_24H,
         PRICE_LEVELS: PRICE_LEVELS,
-        liquidationPrice: liquidationPrice,
-        buildIntensityGrid: buildIntensityGrid,
-        mergeOiSeries: mergeOiSeries,
-        OI_VENUE_KEYS: OI_VENUES.map(function (v) { return v.key; }),
-        // Fetch OI agregasi + candle 7 hari (dipakai smoke test Node dan
-        // lane kalibrasi; di browser tersedia sebagai
-        // LiquidationHeatmap.fetchOiHistory).
-        fetchOiHistory: fetchOiHistory,
-        fetchCandles7d: fetchCandles7d,
-        fetchLsRatio: fetchLsRatio,
         sweepGrid: sweepGrid,
         aggregateLevels: aggregateLevels,
         topClusters: topClusters,
         clusterValueNear: clusterValueNear,
-        // Leverage terukur Hyperliquid (lane 3) — inti murni, dipakai
-        // backtest + tes Node (lihat scripts/test-leverage.mjs).
-        leverageBucketsToMix: leverageBucketsToMix,
-        parseHlLeverageData: parseHlLeverageData,
-        hlMixForCoin: hlMixForCoin,
-        hlLiqBands: hlLiqBands,
-        HL_BUCKET_EDGES: HL_BUCKET_EDGES,
-        HL_LEVERAGE_MAX_AGE_MS: HL_LEVERAGE_MAX_AGE_MS,
-        HL_LEVERAGE_MIN_WALLETS: HL_LEVERAGE_MIN_WALLETS,
-        HL_LEVERAGE_MIN_POSITIONS: HL_LEVERAGE_MIN_POSITIONS,
-        HL_LEVERAGE_URL: HL_LEVERAGE_URL,
+        // Posisi nyata Hyperliquid (HL-only) — inti murni, dipakai
+        // tes Node (lihat scripts/test-leverage.mjs).
+        buildHlGrid: buildHlGrid,
+        parseHlPositionsData: parseHlPositionsData,
+        hlCoinCovered: hlCoinCovered,
+        HL_POSITIONS_URL: HL_POSITIONS_URL,
+        HL_POSITIONS_MAX_AGE_MS: HL_POSITIONS_MAX_AGE_MS,
+        HL_POSITIONS_MIN_WALLETS: HL_POSITIONS_MIN_WALLETS,
+        HL_POSITIONS_MIN_POSITIONS: HL_POSITIONS_MIN_POSITIONS,
         formatUsdShort: formatUsdShort,
         formatUsdCompact: formatUsdCompact,
         formatPriceShort: formatPriceShort,
@@ -2526,4 +2001,5 @@
         isVisible: Heatmap ? Heatmap.isVisible : undefined,
         getState: Heatmap ? Heatmap.getState : undefined
     };
+
 });

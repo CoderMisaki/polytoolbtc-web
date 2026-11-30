@@ -1,23 +1,30 @@
 #!/usr/bin/env node
-/* scripts/test-leverage.mjs — tes mix leverage terukur Hyperliquid (lane 3).
+/* scripts/test-leverage.mjs — tes data posisi nyata Hyperliquid (lane 2,
+ * pivot HL-only). NAMA FILE DIPERTAHANKAN (kontrak lane), isinya diganti
+ * total: mix leverage / dOI / multi-venue sudah DIHAPUS dari engine,
+ * jadi tes lama yang mengunci perilaku itu ikut dihapus — lihat laporan
+ * lane 2 (scripts/calibration/hl-only/LANE2-engine.md) untuk alasan
+ * tiap penghapusan. Yang dikunci sekarang:
  *
- * Mengunci:
- *   1. leverageBucketsToMix: bucket fixture -> mix yang bobotnya = 1,
- *      median 5x + mean ~7,95 (validasi silang vs median 5x / mean 7,98
- *      yang dilaporkan sampler — representasi tepi-bawah bucket).
- *   2. parseHlLeverageData: status ok / thin / stale / invalid sesuai
- *      schema §7 (freshness 30 mnt, ambang 100 wallet / 500 posisi).
- *   3. hlMixForCoin: sampel (global / byCoin >= 20) vs fallback builtin.
- *   4. hlLiqBands: band $ absolut (fixture) + band distPct relatif
- *      (produksi, termasuk overflow) -> harga absolut; thin/stale -> [].
- *   5. buildIntensityGrid({leverageMix}): total dOI SAMA dengan mix
- *      bawaan (hanya distribusi yang pindah), grid mencatat mix-nya,
- *      dan tanpa opts.leverageMix perilaku lama BIT-IDENTIK.
+ *   1. parseHlPositionsData dari dokumen turunan fixture
+ *      (_positionsSample: 500 posisi mentah nyata): status ok, sample,
+ *      method, stopLoss, coins, hitungan posisi valid.
+ *   2. Status ok / thin / stale / invalid sesuai coverage §7 (freshness
+ *      30 mnt, ambang 100 wallet / 500 posisi).
+ *   3. hlCoinCovered: koin ter-cover vs tidak, thin/stale/invalid -> false.
+ *   4. buildHlGrid snapshot: posisi -> level liqPx, $ dijumlah per level,
+ *      sisi long/short terpisah, di luar jendela digugurkan + dihitung.
+ *   5. buildHlGrid histori: band -> harga band -> level (termasuk overflow
+ *      "-31"/"31" dan short di sisi "salah"), snapshot kolom paling kanan,
+ *      history < 2 entri -> snapshot saja.
+ *   6. End-to-end fixture: totals grid BTC = jumlah independen dari
+ *      posisi mentah (filter yang sama, ditulis terpisah di tes).
+ *   7. File produksi live (bila ada di tree).
  *
  * Usage: node scripts/test-leverage.mjs (exit 0 = lolos, 1 = gagal).
  */
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -35,191 +42,283 @@ function check(name, cond, detail) {
 }
 function approx(a, b, tol) { return Math.abs(a - b) <= tol; }
 
-/* ---------- 1. leverageBucketsToMix (fixture) ---------- */
-const sampledMix = E.leverageBucketsToMix(fixture.leverage);
-check('mix sampel terbentuk (10 entri tak-nol)', Array.isArray(sampledMix) && sampledMix.length === 10,
-    'len=' + (sampledMix && sampledMix.length));
-const wSum = sampledMix.reduce((s, m) => s + m.w, 0);
-check('bobot mix berjumlah 1', approx(wSum, 1, 1e-9), 'sum=' + wSum);
-const w5 = sampledMix.filter((m) => m.lev === 5).reduce((s, m) => s + m.w, 0);
-const w10 = sampledMix.filter((m) => m.lev === 10).reduce((s, m) => s + m.w, 0);
-const w20 = sampledMix.filter((m) => m.lev === 20).reduce((s, m) => s + m.w, 0);
-const w50plus = sampledMix.filter((m) => m.lev >= 50).reduce((s, m) => s + m.w, 0);
-check('5x ~27,7% (bucket 5-10x)', approx(w5, 0.2768, 0.001), 'w5=' + w5.toFixed(4));
-check('10x ~32,6% (bucket 10-15x)', approx(w10, 0.3257, 0.001), 'w10=' + w10.toFixed(4));
-check('20x ~6,1% (bucket 20-25x)', approx(w20, 0.0608, 0.001), 'w20=' + w20.toFixed(4));
-check('50x+ ~0% (tidak ada posisi di atas 50x)', w50plus === 0, 'w50+=' + w50plus);
-// Validasi silang median/mean vs laporan sampler (median 5x, mean 7,98).
-let cum = 0, medianLev = null;
-const sorted = sampledMix.slice().sort((a, b) => a.lev - b.lev);
-for (const m of sorted) { cum += m.w; if (medianLev == null && cum >= 0.5) medianLev = m.lev; }
-const meanLev = sampledMix.reduce((s, m) => s + m.lev * m.w, 0);
-check('median mix = 5x (sama dgn laporan sampler)', medianLev === 5, 'median=' + medianLev);
-check('mean mix ~7,95 (laporan sampler 7,98)', approx(meanLev, 7.95, 0.05), 'mean=' + meanLev.toFixed(2));
-check('bucket rusak -> null', E.leverageBucketsToMix({ buckets: ['1-2x'], cross: [1], isolated: [] }) === null);
-check('total nol -> null', E.leverageBucketsToMix({ buckets: ['1-2x'], cross: [0], isolated: [0] }) === null);
-
-/* ---------- 2. parseHlLeverageData ---------- */
+/* ---------- adapter: _positionsSample -> dokumen kontrak positions ---------- */
+function median(nums) {
+    const s = nums.slice().sort((a, b) => a - b);
+    return s.length % 2 === 1 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+}
+function positionsDocFromFixture() {
+    const positions = {};
+    const entryByCoin = {};
+    for (const p of fixture._positionsSample) {
+        const coin = p.coin;
+        if (!positions[coin]) positions[coin] = { long: [], short: [] };
+        if (!entryByCoin[coin]) entryByCoin[coin] = [];
+        entryByCoin[coin].push(Number(p.entryPx));
+        const notional = Math.abs(Number(p.szi) * Number(p.entryPx));
+        const side = Number(p.szi) > 0 ? 'long' : 'short';
+        positions[coin][side].push({ liqPx: Number(p.liquidationPx), entryPx: Number(p.entryPx), notionalUsd: notional });
+    }
+    const markPrices = {};
+    for (const c of Object.keys(entryByCoin)) markPrices[c] = median(entryByCoin[c]);
+    return {
+        schemaVersion: 1,
+        generatedAt: new Date(Date.now()).toISOString(),
+        source: 'hyperliquid-api-prototype',
+        method: fixture.method,
+        sample: JSON.parse(JSON.stringify(fixture.sample)),
+        markPrices,
+        positions,
+        history: {},
+        stopLoss: JSON.parse(JSON.stringify(fixture.stopLoss)),
+        coverage: { minWalletsWithPositions: 100, minPositions: 500, maxAgeSecs: 1800 }
+    };
+}
+// Hitungan independen (filter terpisah, bukan lewat parser) untuk validasi silang.
+function validCount(raw) {
+    let n = 0;
+    for (const p of raw) {
+        if (Number(p.liquidationPx) > 0 && Math.abs(Number(p.szi) * Number(p.entryPx)) > 0) n++;
+    }
+    return n;
+}
 const NOW = Date.now();
 function freshDoc(overrides) {
-    const d = JSON.parse(JSON.stringify(fixture));
+    const d = positionsDocFromFixture();
     d.generatedAt = new Date(NOW).toISOString();
-    d.coverage = { minWalletsWithPositions: 100, minPositions: 500, maxAgeSecs: 1800 };
-    delete d._positionsSample;
-    delete d._probeStats;
     return Object.assign(d, overrides || {});
 }
-const fresh = E.parseHlLeverageData(freshDoc(), NOW);
+
+/* ---------- 1. parseHlPositionsData (dokumen turunan fixture) ---------- */
+const fresh = E.parseHlPositionsData(freshDoc(), NOW);
 check('fixture segar -> ok', fresh.status === 'ok', 'status=' + fresh.status);
-check('ok: mix terisi', Array.isArray(fresh.mix) && fresh.mix.length === 10);
 check('ok: sample terbaca (179 wallet / 2171 posisi)',
     fresh.sample.walletsWithPositions === 179 && fresh.sample.positionsTotal === 2171,
     JSON.stringify(fresh.sample));
 check('ok: method terbaca', fresh.method === 'recentTrades-discovery', 'method=' + fresh.method);
 check('ok: stopLoss 0 order', fresh.stopLoss && fresh.stopLoss.stopLossOrders === 0,
     JSON.stringify(fresh.stopLoss));
+check('ok: coins mencakup BTC/ETH/SOL',
+    fresh.coins.includes('BTC') && fresh.coins.includes('ETH') && fresh.coins.includes('SOL'),
+    'coins=' + fresh.coins.slice(0, 5).join(','));
+const btcValid = validCount(fixture._positionsSample.filter((p) => p.coin === 'BTC'));
+check('ok: posisi BTC valid terhitung (' + btcValid + ')',
+    fresh.positions.BTC && fresh.positions.BTC.count === btcValid,
+    'count=' + (fresh.positions.BTC && fresh.positions.BTC.count));
+check('ok: total posisi valid terhitung (' + validCount(fixture._positionsSample) + ')',
+    fresh.validPositions === validCount(fixture._positionsSample),
+    'valid=' + fresh.validPositions);
+// Deviasi kontrak Lane 1: history flat list dibaca sebagai histori BTC.
+const flatDoc = freshDoc();
+flatDoc.sample.positionsWithLiqPx = 116;
+flatDoc.sample.positionsExcludedNoLiqPx = 83;
+flatDoc.history = [
+    { t: 1760000000, markPx: 60000, long: { '-2': 16e6 }, short: {} },
+    { t: 1760000600, markPx: 58500, long: {}, short: { '2': 4e6 } }
+];
+const flatParsed = E.parseHlPositionsData(flatDoc, NOW);
+check('history flat list (produksi Lane 1) dibaca sebagai histori BTC + field eksklusi diteruskan',
+    flatParsed.historyShape === 'flat-btc' && flatParsed.history.BTC && flatParsed.history.BTC.length === 2 &&
+    flatParsed.sample.positionsExcludedNoLiqPx === 83 && flatParsed.sample.positionsWithLiqPx === 116,
+    'shape=' + flatParsed.historyShape);
 
+/* ---------- 2. Status ok / thin / stale / invalid ---------- */
 const staleDoc = freshDoc();
 staleDoc.generatedAt = new Date(NOW - 31 * 60 * 1000).toISOString();
-check('31 menit -> stale', E.parseHlLeverageData(staleDoc, NOW).status === 'stale');
+check('31 menit -> stale', E.parseHlPositionsData(staleDoc, NOW).status === 'stale');
 const edgeDoc = freshDoc();
 edgeDoc.generatedAt = new Date(NOW - 30 * 60 * 1000 + 5000).toISOString();
-check('29:55 -> ok (di bawah 30 mnt)', E.parseHlLeverageData(edgeDoc, NOW).status === 'ok');
+check('29:55 -> ok (di bawah 30 mnt)', E.parseHlPositionsData(edgeDoc, NOW).status === 'ok');
 
-const thinDoc = freshDoc();
-thinDoc.sample.walletsWithPositions = 50;
-thinDoc.sample.positionsTotal = 400;
-check('50 wallet -> thin', E.parseHlLeverageData(thinDoc, NOW).status === 'thin');
-check('thin: mix tetap ter-parse', E.parseHlLeverageData(thinDoc, NOW).mix !== null);
+const thinWalletDoc = freshDoc();
+thinWalletDoc.sample.walletsWithPositions = 50;
+check('50 wallet -> thin', E.parseHlPositionsData(thinWalletDoc, NOW).status === 'thin');
+const thinPosDoc = freshDoc();
+thinPosDoc.sample.positionsTotal = 400;
+check('400 posisi -> thin', E.parseHlPositionsData(thinPosDoc, NOW).status === 'thin');
+check('thin: positions tetap ter-parse', E.parseHlPositionsData(thinWalletDoc, NOW).positions !== null);
 
-check('doc null -> invalid', E.parseHlLeverageData(null, NOW).status === 'invalid');
-check('tanpa leverage -> invalid', E.parseHlLeverageData({ generatedAt: new Date(NOW).toISOString() }, NOW).status === 'invalid');
+check('doc null -> invalid', E.parseHlPositionsData(null, NOW).status === 'invalid');
+const noPosDoc = freshDoc();
+delete noPosDoc.positions;
+check('tanpa positions -> invalid', E.parseHlPositionsData(noPosDoc, NOW).status === 'invalid');
 const noGenDoc = freshDoc();
 delete noGenDoc.generatedAt;
-check('tanpa generatedAt -> invalid', E.parseHlLeverageData(noGenDoc, NOW).status === 'invalid');
+check('tanpa generatedAt -> invalid', E.parseHlPositionsData(noGenDoc, NOW).status === 'invalid');
+const noSampleDoc = freshDoc();
+delete noSampleDoc.sample;
+check('tanpa sample -> invalid', E.parseHlPositionsData(noSampleDoc, NOW).status === 'invalid');
+const emptyPosDoc = freshDoc();
+emptyPosDoc.positions = {};
+check('positions kosong {} -> invalid', E.parseHlPositionsData(emptyPosDoc, NOW).status === 'invalid');
+const zeroLiqDoc = freshDoc();
+zeroLiqDoc.positions = { BTC: { long: [{ liqPx: 0, notionalUsd: 1000 }], short: [] } };
+check('posisi liqPx 0 semua -> invalid', E.parseHlPositionsData(zeroLiqDoc, NOW).status === 'invalid');
 
-/* ---------- 3. hlMixForCoin ---------- */
-check('ok -> sampled', E.hlMixForCoin(fresh, 'BTC').source === 'sampled');
-check('thin -> sampled (mix dipakai, liq tidak)',
-    E.hlMixForCoin(E.parseHlLeverageData(thinDoc, NOW), 'BTC').source === 'sampled');
-check('stale -> builtin', E.hlMixForCoin(E.parseHlLeverageData(staleDoc, NOW), 'BTC').source === 'builtin');
-check('invalid -> builtin', E.hlMixForCoin(E.parseHlLeverageData(null, NOW), 'BTC').source === 'builtin');
-// byCoin: BTC total 120 -> sampled:BTC; koin total 5 -> global sampled.
-const byCoinDoc = freshDoc();
-byCoinDoc.leverage.byCoin = {
-    BTC: { buckets: fixture.leverage.buckets, cross: [0, 0, 0, 60, 60, 0, 0, 0, 0, 0, 0, 0, 0], isolated: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 120, median: 5, mean: 7.5 },
-    TINY: { buckets: fixture.leverage.buckets, cross: [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], isolated: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 5, median: 1, mean: 1 }
-};
-const byCoinParsed = E.parseHlLeverageData(byCoinDoc, NOW);
-check('byCoin BTC -> sampled:BTC', E.hlMixForCoin(byCoinParsed, 'BTC').source === 'sampled:BTC');
-check('byCoin BTC mix = 5x:50% 10x:50%',
-    JSON.stringify(E.hlMixForCoin(byCoinParsed, 'BTC').mix) === JSON.stringify([{ lev: 5, w: 0.5 }, { lev: 10, w: 0.5 }]),
-    JSON.stringify(E.hlMixForCoin(byCoinParsed, 'BTC').mix));
-check('byCoin total<20 -> global sampled', E.hlMixForCoin(byCoinParsed, 'TINY').source === 'sampled');
-check('byCoin total 25 (< 50) -> global sampled (noise sampel kecil)',
-    E.hlMixForCoin(E.parseHlLeverageData(Object.assign(freshDoc(), { leverage: Object.assign({}, freshDoc().leverage, { byCoin: { BTC: { buckets: fixture.leverage.buckets, cross: [0, 0, 1, 2, 3, 0, 8, 0, 0, 10, 0, 0, 0], isolated: [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], total: 25, median: 20, mean: 24.92 } } }) }), NOW), 'BTC').source === 'sampled');
-check('koin tak ada di byCoin -> global sampled', E.hlMixForCoin(byCoinParsed, 'ETH').source === 'sampled');
+/* ---------- 3. hlCoinCovered ---------- */
+check('ok BTC -> covered', E.hlCoinCovered(fresh, 'BTC') === true);
+check('koin tak ada -> false', E.hlCoinCovered(fresh, 'XYZ') === false);
+check('thin -> false', E.hlCoinCovered(E.parseHlPositionsData(thinWalletDoc, NOW), 'BTC') === false);
+check('stale -> false', E.hlCoinCovered(E.parseHlPositionsData(staleDoc, NOW), 'BTC') === false);
+check('invalid -> false', E.hlCoinCovered(E.parseHlPositionsData(null, NOW), 'BTC') === false);
 
-/* ---------- 4. hlLiqBands ---------- */
-// Fixture: band $ absolut. BTC long 30 + short 90 = 120 >= 20 -> band ada.
-const btcBands = E.hlLiqBands(fresh, 'BTC');
-check('fixture BTC -> band terverifikasi ada', btcBands.length > 0, 'n=' + btcBands.length);
-const btcLongBand = btcBands.find((b) => b.side === 'long');
-check('band long BTC di bawah harga wajar (15rb-60rb)',
-    btcLongBand && btcLongBand.price > 10000 && btcLongBand.price < 65000,
-    'price=' + (btcLongBand && btcLongBand.price));
-check('band membawa notional + count', btcBands.every((b) => b.notionalUsd > 0 && b.count > 0));
-// Koin sampel tipis (long+short < 20) -> [].
-const thinCoinDoc = freshDoc();
-thinCoinDoc.liquidationPx = { BTC: { long: { count: 5, notionalUsd: 1000, bands: [{ lo: 50000, hi: 51000, count: 5, notionalUsd: 1000 }] }, short: { count: 4, notionalUsd: 900, bands: [{ lo: 61000, hi: 62000, count: 4, notionalUsd: 900 }] } } };
-check('koin 9 posisi -> [] (guard >= 20)', E.hlLiqBands(E.parseHlLeverageData(thinCoinDoc, NOW), 'BTC').length === 0);
-check('thin -> [] (overlay dimatikan)', E.hlLiqBands(E.parseHlLeverageData(thinDoc, NOW), 'BTC').length === 0);
-check('stale -> []', E.hlLiqBands(E.parseHlLeverageData(staleDoc, NOW), 'BTC').length === 0);
-// Band relatif produksi (mark 60.000) + overflow.
-const relDoc = freshDoc();
-relDoc.markPrices = { BTC: 60000 };
-relDoc.liquidationPx = { BTC: {
-    long: { count: 25, notionalUsd: 1700000, bands: [
-        { distPctLo: -12, distPctHi: -11, count: 4, notionalUsd: 1000000 },
-        { distPctLo: null, distPctHi: -30, count: 2, notionalUsd: 500000 },
-        { distPctLo: 30, distPctHi: null, count: 1, notionalUsd: 200000 }
-    ] },
-    short: { count: 25, notionalUsd: 300000, bands: [
-        { distPctLo: 5, distPctHi: 6, count: 3, notionalUsd: 300000 }
-    ] }
-} };
-const relBands = E.hlLiqBands(E.parseHlLeverageData(relDoc, NOW), 'BTC');
-check('relatif: 4 band', relBands.length === 4, 'n=' + relBands.length);
-const bandAt = (side, price) => relBands.find((b) => b.side === side && approx(b.price, price, 1));
-check('relatif: band -12..-11% -> $53.100', !!bandAt('long', 53100));
-check('relatif: overflow bawah -> -30,5% -> $41.700', !!bandAt('long', 41700));
-check('relatif: overflow atas -> +30,5% -> $78.300', !!bandAt('long', 78300));
-check('relatif: band short +5..+6% -> $63.300', !!bandAt('short', 63300));
-const noMarkDoc = freshDoc();
-noMarkDoc.liquidationPx = relDoc.liquidationPx;
-check('relatif tanpa markPrices -> []', E.hlLiqBands(E.parseHlLeverageData(noMarkDoc, NOW), 'BTC').length === 0);
-
-/* ---------- 5. buildIntensityGrid + leverageMix ---------- */
+/* ---------- 4. buildHlGrid snapshot ---------- */
 const T0 = 1760000000;
-const N = 96;
-const candles = [];
-const oi = [];
-for (let i = 0; i < N; i++) {
-    const close = 60000 - i * (2000 / 95);
-    candles.push({ time: T0 + i * 900, open: close, high: close + 50, low: close - 50, close, vol: 0 });
-    let usd = 1e9;
-    if (i >= 10) usd = 1.1e9;
-    if (i >= 80) usd = 1.2e9;
-    oi.push({ t: T0 + i * 900, usd });
+const LO = 50000, HI = 70000;
+const snapGrid = E.buildHlGrid({
+    coin: 'BTC',
+    positions: {
+        long: [
+            { liqPx: 58000, notionalUsd: 10e6 },
+            { liqPx: 58100, notionalUsd: 5e6 },
+            { liqPx: 20000, notionalUsd: 7e6 },  // di luar jendela -> gugur
+            { liqPx: 0, notionalUsd: 3e6 }       // invalid -> dilewati
+        ],
+        short: [
+            { liqPx: 62000, notionalUsd: 8e6 },
+            { liqPx: 62100, notionalUsd: 2e6 }
+        ]
+    },
+    history: [],
+    markPrice: 60000, lo: LO, hi: HI, snapshotTime: T0
+});
+check('snapshot: buckets 1 (kolom snapshot saja)', snapGrid.buckets === 1, 'buckets=' + snapGrid.buckets);
+check('snapshot: snapshotOnly true', snapGrid.snapshotOnly === true);
+check('snapshot: source hyperliquid-positions', snapGrid.source === 'hyperliquid-positions');
+check('snapshot: totals long 15 jt (10+5; di luar jendela + invalid tidak masuk)',
+    approx(snapGrid.totals.longUsd, 15e6, 1), 'long=' + snapGrid.totals.longUsd);
+check('snapshot: totals short 10 jt', approx(snapGrid.totals.shortUsd, 10e6, 1), 'short=' + snapGrid.totals.shortUsd);
+check('snapshot: maxIntensity 15 jt (sel long 58000+58100 satu level)',
+    approx(snapGrid.maxIntensity, 15e6, 1), 'max=' + snapGrid.maxIntensity);
+function snapCell(price, side) {
+    const li = Math.floor((price - LO) / ((HI - LO) / 48));
+    const g = side === 'long' ? snapGrid.longGrid : snapGrid.shortGrid;
+    return g[li];
 }
-const ls = [{ t: T0, longPct: 0.8 }];
-const gridBase = E.buildIntensityGrid({ candles, oi, lsRatio: ls });
-const gridSampled = E.buildIntensityGrid({ candles, oi, lsRatio: ls, leverageMix: sampledMix });
-check('tanpa leverageMix -> mix bawaan', gridBase.leverageMix === E.LEVERAGE_MIX);
-check('dengan leverageMix -> mix sampel tercatat', gridSampled.leverageMix === sampledMix);
-check('total long SAMA (hanya distribusi pindah)',
-    approx(gridSampled.totals.longUsd, gridBase.totals.longUsd, 1),
-    'base=' + gridBase.totals.longUsd + ' sampled=' + gridSampled.totals.longUsd);
-check('total short SAMA', approx(gridSampled.totals.shortUsd, gridBase.totals.shortUsd, 1));
-check('maxIntensity BERUBAH dgn mix sampel (klaster pindah)',
-    Math.abs(gridSampled.maxIntensity - gridBase.maxIntensity) > 1,
-    'base=' + gridBase.maxIntensity + ' sampled=' + gridSampled.maxIntensity);
-check('maxIntensity bawaan tetap 16 jt (kunci test-sweep)',
-    Math.abs(gridBase.maxIntensity - 16e6) < 1, 'max=' + gridBase.maxIntensity);
+check('snapshot: sel long 58000 = 15 jt', approx(snapCell(58000, 'long'), 15e6, 1), 'v=' + snapCell(58000, 'long'));
+check('snapshot: sel short 62000 = 8 jt', approx(snapCell(62000, 'short'), 8e6, 1), 'v=' + snapCell(62000, 'short'));
+check('snapshot: dropped.positions 1 (liqPx 20000 di luar jendela)',
+    snapGrid.dropped.positions === 1, JSON.stringify(snapGrid.dropped));
+check('snapshot: dropped.positionsUsd 7 jt', approx(snapGrid.dropped.positionsUsd, 7e6, 1));
+const snapTop = E.topClusters(snapGrid, 60000, 1);
+check('snapshot: top long 15 jt di bawah 60000',
+    !!snapTop.find((c) => c.side === 'long' && approx(c.value, 15e6, 1)), JSON.stringify(snapTop));
+check('snapshot: top short 8 jt di atas 60000',
+    !!snapTop.find((c) => c.side === 'short' && approx(c.value, 8e6, 1)), JSON.stringify(snapTop));
+check('snapshot: clusterValueNear long ~58000 = 15 jt',
+    approx(E.clusterValueNear(snapGrid, 'long', 58000, 0.01), 15e6, 1));
 
-/* ---------- 6. File produksi live (bila ada di tree) ---------- */
+/* ---------- 5. buildHlGrid histori ---------- */
+const histGrid = E.buildHlGrid({
+    coin: 'BTC',
+    positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }], short: [] },
+    history: [
+        { t: T0, markPx: 60000, long: { '-2': 16e6 }, short: {} },
+        { t: T0 + 600, markPx: 58500, long: {}, short: { '2': 4e6 } },
+        { t: T0 + 1200, markPx: 59000, long: { '-31': 1e6, '31': 2e6 }, short: { '-5': 3e6 } }
+    ],
+    markPrice: 60000, lo: LO, hi: HI, snapshotTime: T0 + 1800
+});
+function histCell(bucket, price, side) {
+    const li = Math.floor((price - LO) / ((HI - LO) / 48));
+    const g = side === 'long' ? histGrid.longGrid : histGrid.shortGrid;
+    return g[bucket * 48 + li];
+}
+check('histori: buckets 4 (3 histori + snapshot)', histGrid.buckets === 4, 'buckets=' + histGrid.buckets);
+check('histori: snapshotOnly false', histGrid.snapshotOnly === false);
+check('histori: historyEntries 3', histGrid.historyEntries === 3);
+check('histori: sel E1 long band -2% (58.800) = 16 jt', approx(histCell(0, 58800, 'long'), 16e6, 1));
+check('histori: sel E2 short band +2% (59.670) = 4 jt', approx(histCell(1, 59670, 'short'), 4e6, 1));
+check('histori: sel E3 short band -5% (56.050, sisi "salah") = 3 jt', approx(histCell(2, 56050, 'short'), 3e6, 1));
+check('histori: dropped.historyCells 2 (overflow +-31% di luar jendela)',
+    histGrid.dropped.historyCells === 2, JSON.stringify(histGrid.dropped));
+check('histori: dropped.historyUsd 3 jt', approx(histGrid.dropped.historyUsd, 3e6, 1));
+check('histori: kolom snapshot paling kanan + sel 1 jt',
+    histGrid.times[3] === T0 + 1800 && approx(histCell(3, 59000, 'long'), 1e6, 1),
+    'times=' + histGrid.times.join(','));
+check('histori: totals long 17 jt (16 histori + 1 snapshot)',
+    approx(histGrid.totals.longUsd, 17e6, 1), 'long=' + histGrid.totals.longUsd);
+check('histori: totals short 7 jt (4 + 3)',
+    approx(histGrid.totals.shortUsd, 7e6, 1), 'short=' + histGrid.totals.shortUsd);
+// Klaster mode 'max' (dipakai browser): level long 58.800 muncul di
+// kolom 0 (16 jt) DAN kolom snapshot 3 (1 jt, harga 59.000 satu level
+// dengan 58.800) — 'sum' memberi 17 jt (posisi yang sama dihitung dua
+// kali), 'max' memberi 16 jt (kolom terkuat saja).
+const histTopSum = E.topClusters(histGrid, 60000, 1);
+const histTopMax = E.topClusters(histGrid, 60000, 1, null, 'max');
+check("klaster 'sum' (default) = 17 jt, 'max' = 16 jt (tanpa hitung ganda)",
+    approx(histTopSum.find((c) => c.side === 'long').value, 17e6, 1) &&
+    approx(histTopMax.find((c) => c.side === 'long').value, 16e6, 1),
+    'sum=' + JSON.stringify(histTopSum) + ' max=' + JSON.stringify(histTopMax));
+const g1 = E.buildHlGrid({ coin: 'BTC', positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }], short: [] },
+    history: [{ t: T0, markPx: 60000, long: { '-2': 16e6 }, short: {} }],
+    markPrice: 60000, lo: LO, hi: HI, snapshotTime: T0 + 600 });
+const g0 = E.buildHlGrid({ coin: 'BTC', positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }], short: [] },
+    history: [], markPrice: 60000, lo: LO, hi: HI, snapshotTime: T0 });
+check('history < 2 entri -> snapshotOnly (1 entri: 2 kolom; 0 entri: 1 kolom)',
+    g1.snapshotOnly === true && g1.buckets === 2 && g0.snapshotOnly === true && g0.buckets === 1,
+    'g1=' + g1.buckets + '/' + g1.snapshotOnly + ' g0=' + g0.buckets + '/' + g0.snapshotOnly);
+
+/* ---------- 6. End-to-end fixture (BTC) ---------- */
+const btcMark = fresh.markPrices.BTC;
+const btcGrid = E.buildHlGrid({
+    coin: 'BTC', positions: fresh.positions.BTC, history: [],
+    markPrice: btcMark, snapshotTime: Math.floor(NOW / 1000)
+});
+const btcLo = btcMark * 0.65, btcHi = btcMark * 1.35;
+let expLong = 0, expShort = 0, expDropped = 0;
+for (const p of fixture._positionsSample.filter((x) => x.coin === 'BTC')) {
+    const liq = Number(p.liquidationPx);
+    const notional = Math.abs(Number(p.szi) * Number(p.entryPx));
+    if (!(liq > 0) || !(notional > 0)) continue;
+    if (liq >= btcLo && liq < btcHi) {
+        if (Number(p.szi) > 0) expLong += notional; else expShort += notional;
+    } else expDropped++;
+}
+check('e2e BTC: grid terbentuk, buckets 1', btcGrid.buckets === 1 && !!btcGrid.longGrid);
+check('e2e BTC: totals = jumlah independen in-range',
+    approx(btcGrid.totals.longUsd + btcGrid.totals.shortUsd, expLong + expShort, 1),
+    'grid=' + (btcGrid.totals.longUsd + btcGrid.totals.shortUsd) + ' exp=' + (expLong + expShort));
+check('e2e BTC: totals long = jumlah independen', approx(btcGrid.totals.longUsd, expLong, 1),
+    'grid=' + btcGrid.totals.longUsd + ' exp=' + expLong);
+check('e2e BTC: dropped.positions = hitungan independen (' + expDropped + ')',
+    btcGrid.dropped.positions === expDropped, 'dropped=' + btcGrid.dropped.positions);
+
+/* ---------- 7. File produksi live (bila ada di tree) ---------- */
 // Guarded: file ditulis Actions tiap 10 menit dan bisa basi saat tes
 // dijalankan — jadi "sekarang" di-set 60 dtk setelah generatedAt file
 // itu sendiri (bukan Date.now()), supaya status 'ok' bisa diuji secara
 // deterministik. Bila file tidak ada, bagian ini di-skip (bukan gagal).
-import { existsSync } from 'node:fs';
-const LIVE_PATH = join(__dirname, '..', 'data', 'hyperliquid-leverage.json');
+const LIVE_PATH = join(__dirname, '..', 'data', 'hyperliquid-positions.json');
 if (existsSync(LIVE_PATH)) {
     const live = JSON.parse(readFileSync(LIVE_PATH, 'utf8'));
     const liveNow = Date.parse(live.generatedAt) + 60 * 1000;
-    const liveParsed = E.parseHlLeverageData(live, liveNow);
-    check('LIVE: file produksi ter-parse status ok', liveParsed.status === 'ok', 'status=' + liveParsed.status);
-    check('LIVE: method leaderboard-stratified', liveParsed.method === 'leaderboard-stratified', 'method=' + liveParsed.method);
-    check('LIVE: mix global bobot = 1',
-        approx(liveParsed.mix.reduce((s, m) => s + m.w, 0), 1, 1e-9));
-    // Validasi silang median/mean turunan vs laporan sampler di file.
-    let lCum = 0, lMed = null;
-    for (const m of liveParsed.mix.slice().sort((a, b) => a.lev - b.lev)) { lCum += m.w; if (lMed == null && lCum >= 0.5) lMed = m.lev; }
-    const lMean = liveParsed.mix.reduce((s, m) => s + m.lev * m.w, 0);
-    check('LIVE: median turunan = median laporan (' + live.leverage.median + 'x)',
-        lMed === live.leverage.median, 'turunan=' + lMed);
-    check('LIVE: mean turunan ~ mean laporan (' + live.leverage.mean + 'x)',
-        approx(lMean, live.leverage.mean, 0.5), 'turunan=' + lMean.toFixed(2));
-    check('LIVE: BTC byCoin dipakai chart BTC (total >= 50)',
-        E.hlMixForCoin(liveParsed, 'BTC').source === 'sampled:BTC',
-        'total=' + (liveParsed.byCoinTotals && liveParsed.byCoinTotals.BTC));
-    check('LIVE: band liqPx BTC ter-resolve (relatif + mark)',
-        E.hlLiqBands(liveParsed, 'BTC').length > 0,
-        'n=' + E.hlLiqBands(liveParsed, 'BTC').length);
-    check('LIVE: stopLoss 0 order (keputusan omit SL bertahan)',
-        liveParsed.stopLoss && liveParsed.stopLoss.stopLossOrders === 0);
+    const liveParsed = E.parseHlPositionsData(live, liveNow);
+    // Status yang DIHARAPKAN dihitung dari angka file itu sendiri (bukan
+    // asumsi 'ok'): file produksi bisa thin/stale — yang diuji adalah
+    // parser mengambil verdict yang konsisten dengan angkanya.
+    const liveSmp = live.sample || {};
+    const liveAgeMin = (liveNow - Date.parse(live.generatedAt)) / 60000;
+    const liveExpected = (!live.sample || !live.positions) ? 'invalid'
+        : (liveAgeMin > 30 ? 'stale'
+        : ((liveSmp.walletsWithPositions || 0) < 100 || (liveSmp.positionsTotal || 0) < 500 ? 'thin' : 'ok'));
+    check('LIVE: status konsisten dengan angka file (' + liveExpected + ')',
+        liveParsed.status === liveExpected, 'status=' + liveParsed.status + ' ' + liveParsed.reason);
+    check('LIVE: hlCoinCovered == (status ok && BTC ada)',
+        E.hlCoinCovered(liveParsed, 'BTC') === (liveExpected === 'ok' && !!(liveParsed.positions && liveParsed.positions.BTC)));
+    const liveGrid = E.buildHlGrid({
+        coin: 'BTC', positions: liveParsed.positions.BTC,
+        history: (liveParsed.history && liveParsed.history.BTC) || [],
+        markPrice: liveParsed.markPrices.BTC,
+        snapshotTime: Math.floor(liveParsed.generatedAtMs / 1000)
+    });
+    check('LIVE: grid BTC terbentuk (buckets >= 1)', liveGrid.buckets >= 1 && !!liveGrid.longGrid,
+        'buckets=' + liveGrid.buckets);
+    check('LIVE: stopLoss terbaca (angka)',
+        liveParsed.stopLoss && Number.isFinite(liveParsed.stopLoss.stopLossOrders),
+        JSON.stringify(liveParsed.stopLoss));
 } else {
-    console.log('SKIP  bagian 6 (data/hyperliquid-leverage.json belum ada di tree)');
+    console.log('SKIP  bagian 7 (data/hyperliquid-positions.json belum ada di tree)');
 }
 
 console.log('\n' + (failures === 0 ? 'SEMUA TES LOLOS (' + checks + ' checks)' : failures + ' TES GAGAL dari ' + checks));

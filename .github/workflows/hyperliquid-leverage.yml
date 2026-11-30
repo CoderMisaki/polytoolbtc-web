@@ -1,11 +1,18 @@
-# Hyperliquid leverage calibration data for the liquidation heatmap.
+# Hyperliquid leverage + positions calibration data for the liquidation heatmap.
 #
-# Every 10 min this samples up to 1,500 Hyperliquid wallets (stratified by
+# Every 10 min this samples up to 5,000 Hyperliquid wallets (stratified by
 # accountValue from the static leaderboard file) via clearinghouseState and
 # writes measured leverage mix + exact liquidation-price bands to
-# data/hyperliquid-leverage.json (schema: scripts/hyperliquid-leverage-schema.md).
-# The heatmap engine reads that file; the built-in assumed LEVERAGE_MIX is
-# only a fallback when the file is missing/stale/thin (schema §7).
+# data/hyperliquid-leverage.json (schema: scripts/hyperliquid-leverage-schema.md)
+# and real per-position liquidation prices + 24 h band history to
+# data/hyperliquid-positions.json (schema: scripts/hyperliquid-positions-schema.md).
+# The heatmap engine reads those files; the built-in assumed LEVERAGE_MIX is
+# only a fallback when a file is missing/stale/thin (schema §7).
+#
+# Timing (measured 30 Nov 2026, lane 1): runner does ~16 wallets/s
+# (1,500 wallets = 94 s sampler, 1m41 s whole job). 5,000 wallets extrapolate
+# to ~310 s fetch + ~1 min bounded stop-loss probe + overhead ≈ 6.5 min
+# total — inside the 10-min cycle and the 15-min timeout below.
 #
 # Safety: the sampler writes atomically and exits non-zero WITHOUT touching
 # the previous good file when discovery/fetch/mark-price data is unusable,
@@ -42,12 +49,14 @@ jobs:
       - name: Sample Hyperliquid leverage
         run: node scripts/hyperliquid-sampler.mjs
       - name: Validate JSON
-        run: node -e "const j=require('./data/hyperliquid-leverage.json'); if(j.schemaVersion!==1||!j.sample||!j.leverage||!j.coverage) throw new Error('bad schema'); console.log('ok', j.sample.sampledWallets, 'wallets,', j.sample.positionsTotal, 'positions,', j.generatedAt)"
+        run: |
+          node -e "const j=require('./data/hyperliquid-leverage.json'); if(j.schemaVersion!==1||!j.sample||!j.leverage||!j.coverage) throw new Error('bad leverage schema'); console.log('leverage ok', j.sample.sampledWallets, 'wallets,', j.sample.positionsTotal, 'positions,', j.generatedAt)"
+          node -e "const j=require('./data/hyperliquid-positions.json'); if(j.schemaVersion!==1||!j.sample||!j.positions||!j.history||!j.stopLoss||!j.coverage) throw new Error('bad positions schema'); const n=Object.values(j.positions).reduce((s,c)=>s+c.long.length+c.short.length,0); console.log('positions ok', j.sample.sampledWallets, 'wallets,', n, 'positions, history', j.history.length, 'entries,', j.generatedAt)"
       - name: Commit leverage data bila berubah
         run: |
           git config user.name CoderMisaki
           git config user.email izkalavender@gmail.com
-          git add data/hyperliquid-leverage.json
+          git add data/hyperliquid-leverage.json data/hyperliquid-positions.json
           git diff --cached --quiet && exit 0
           git commit -m "hyperliquid-leverage: auto"
           # snapshot.yml auto-commits data/ every 10 min too; rebase onto
