@@ -2023,6 +2023,34 @@
                     a.top < b.bottom + g && b.top < a.bottom + g;
             }
 
+            // Kotak toggle (kiri atas, 44x44; top bisa 8 atau 56 saat
+            // tombol "kembali ke live" muncul) — dibaca live, bukan
+            // ditebak, supaya pill tidak pernah digeser vertikal
+            // karenanya.
+            function toggleRect() {
+                try {
+                    if (S.toggleEl) {
+                        return { left: S.toggleEl.offsetLeft,
+                            top: S.toggleEl.offsetTop,
+                            right: S.toggleEl.offsetLeft + S.toggleEl.offsetWidth,
+                            bottom: S.toggleEl.offsetTop + S.toggleEl.offsetHeight };
+                    }
+                } catch (e) {}
+                return { left: 8, top: 8, right: 52, bottom: 52 };
+            }
+
+            // Hindari toggle HANYA dengan geser horizontal: top pill
+            // TIDAK PERNAH diubah — pusat vertikal pill harus tetap di
+            // garisnya.
+            function slideRightOfToggle(rect, el, plotW) {
+                var tr = toggleRect();
+                if (!rectsOverlap(rect, tr, 0)) return;
+                var nl = tr.right + 6;
+                nl = Math.max(4, Math.min(nl, Math.max(4, plotW - rect.width - 4)));
+                rect.left = nl; rect.right = nl + rect.width;
+                el.style.left = nl + 'px';
+            }
+
             function positionOverlays(c, cs) {
                 if (!c || !cs) {
                     if (S.pillShortEl) S.pillShortEl.classList.add('is-hidden');
@@ -2047,31 +2075,39 @@
                 }
                 var shortRect = placePill(S.pillShortEl, shortCl, 'Short maks', c, cs, plotW, plotH);
                 var longRect = placePill(S.pillLongEl, longCl, 'Long maks', c, cs, plotW, plotH);
-                // Anti-tabrakan pill-pill (kotak nyata yang diukur, bukan
-                // tebakan top): dorong yang bawah ke bawah; bila mentok,
-                // dorong yang atas ke atas; terakhir geser yang bawah ke kiri.
+                // Anti-tabrakan pill-pill — HANYA horizontal: pill tidak
+                // boleh lepas dari garisnya, jadi bila garisnya berdekatan
+                // pill digeser menyamping (bawah ke kiri, lalu ke kanan;
+                // lalu atas ke kiri, lalu ke kanan). Bila tidak ada ruang,
+                // biarkan tumpang tindih — lebih baik daripada lepas garis.
                 if (shortRect && longRect && rectsOverlap(shortRect, longRect, 6)) {
                     var upper = shortRect.top <= longRect.top ? shortRect : longRect;
                     var lower = upper === shortRect ? longRect : shortRect;
                     var upperEl = upper === shortRect ? S.pillShortEl : S.pillLongEl;
                     var lowerEl = lower === shortRect ? S.pillShortEl : S.pillLongEl;
-                    var down = (upper.bottom + 6) - lower.top;
-                    if (lower.bottom + down <= plotH - 4) {
-                        lower.top += down; lower.bottom += down;
-                        lowerEl.style.top = lower.top + 'px';
-                    } else {
-                        var up = (lower.top - 6) - upper.bottom; // negatif
-                        if (upper.top + up >= 4) {
-                            upper.top += up; upper.bottom += up;
-                            upperEl.style.top = upper.top + 'px';
-                        } else {
-                            var shift = (upper.right + 6) - lower.left;
-                            if (lower.left - shift >= 4) {
-                                lower.left -= shift; lower.right -= shift;
-                                lowerEl.style.left = lower.left + 'px';
-                            }
-                        }
+                    var moveH = function (r, el2, newLeft) {
+                        r.left = newLeft; r.right = newLeft + r.width;
+                        el2.style.left = newLeft + 'px';
+                    };
+                    var done = false;
+                    var nl = upper.left - 6 - lower.width;
+                    if (nl >= 4) { moveH(lower, lowerEl, nl); done = true; }
+                    if (!done) {
+                        nl = upper.right + 6;
+                        if (nl + lower.width <= plotW - 4) { moveH(lower, lowerEl, nl); done = true; }
                     }
+                    if (!done) {
+                        nl = lower.left - 6 - upper.width;
+                        if (nl >= 4) { moveH(upper, upperEl, nl); done = true; }
+                    }
+                    if (!done) {
+                        nl = lower.right + 6;
+                        if (nl + upper.width <= plotW - 4) { moveH(upper, upperEl, nl); done = true; }
+                    }
+                    // Stagger horizontal bisa mendorong pill ke toggle —
+                    // periksa ulang (tetap tanpa ubah top).
+                    if (shortRect) slideRightOfToggle(shortRect, S.pillShortEl, plotW);
+                    if (longRect) slideRightOfToggle(longRect, S.pillLongEl, plotW);
                 }
                 var pillRects = [];
                 if (shortRect) pillRects.push(shortRect);
@@ -2135,13 +2171,15 @@
                 var top = Math.round(y - h / 2);
                 left = Math.max(4, Math.min(left, Math.max(4, plotW - w - 4)));
                 top = Math.max(4, Math.min(top, Math.max(4, plotH - h - 4)));
-                // Jangan menutupi toggle ikon (kiri atas 8,8,44x44).
-                if (left < 60 && top < 60) top = 60;
                 pillEl.style.left = left + 'px';
                 pillEl.style.top = top + 'px';
                 pillEl.style.right = '';
-                return { left: left, top: top, width: w, height: h,
+                var rect = { left: left, top: top, width: w, height: h,
                     right: left + w, bottom: top + h };
+                // Toggle dihindari dengan geser ke kanan sepanjang garis —
+                // top TIDAK PERNAH diubah (lihat slideRightOfToggle).
+                slideRightOfToggle(rect, pillEl, plotW);
+                return rect;
             }
 
             function escapeHtml(s) {
