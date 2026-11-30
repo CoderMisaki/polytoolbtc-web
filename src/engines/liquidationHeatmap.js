@@ -5,13 +5,41 @@
  * TANPA API Coinglass (heatmap-nya hanya ada di plan Professional $879/bln).
  *
  * MODEL (asumsi — dibaca sebelum memakai angka ini untuk trading):
- *   - Sumber: Binance Futures (primer) dengan fallback Bybit bila fapi
- *     diblokir/geoblock di jaringan user; Hyperliquid untuk garis likuidasi
- *     PASTI wallet bandar (data asli, bukan estimasi).
+ *   - Sumber OI (agregasi multi-venue, 30 Nov 2026): Binance, Bybit, OKX,
+ *     Bitget, HTX — masing-masing di-fetch paralel; venue yang gagal
+ *     (geoblock/WAF/timeout) dilewati diam-diam dan TIDAK merusak chart.
+ *     Yang tampil di legend/source line HANYA venue yang benar-benar
+ *     berkontribusi (lihat S.venues / getState().venues — lane UI yang
+ *     me-render). Hyperliquid untuk garis likuidasi PASTI wallet bandar
+ *     (data asli, bukan estimasi).
+ *   - Venue yang DIPERIKSA tapi TIDAK masuk agregasi (tidak ada endpoint
+ *     OI-history publik tanpa key, atau hanya OI saat ini):
+ *     Gate (endpoint OI minta KEY+SIGN — butuh API key), BingX (history
+ *     minta X-BX-APIKEY valid), MEXC (403 Akamai direct + SOCKS NL),
+ *     KuCoin / Aster / Hyperliquid / Lighter / Deribit / Bitfinex /
+ *     Kraken / WhiteBIT / Crypto.com (OI saat ini saja, tanpa history),
+ *     Bitunix / LBank (tidak ada endpoint OI publik yang usable),
+ *     Hotcoin (tidak terjangkau dari VM, direct + SOCKS).
+ *     Detail verifikasi per venue ada di laporan lane A (2026-11-30).
  *   - Jendela 24 jam, bucket 15 menit (96 bucket), 48 level harga.
  *   - Entri diinferensi: bila open interest (OI) NAIK sebesar dOI saat harga
  *     di level P, dianggap ada posisi baru masuk di dekat P (harga entry =
  *     close bucket itu). Sisi long/short dibagi pakai rasio long/short.
+ *     dOI dihitung dari OI TERAGREGASI (jumlah semua venue yang merespons).
+ *   - STANDING OI (posisi lama, dibuka sebelum jendela 24 jam — sumber
+ *     undercount terbesar vs Coinglass): total OI agregasi pada AWAL
+ *     jendela (stok posisi yang masih terbuka saat itu) didistribusikan
+ *     ke level harga mengikuti histogram close candle 7 hari terakhir
+ *     (bobot volume; fallback candle 24 jam bila fetch 7 hari gagal),
+ *     lalu dipetakan ke harga likuidasi lewat LEVERAGE_MIX yang sama dan
+ *     dimasukkan sebagai sel bucket 0 (terbentuk di awal jendela, jadi
+ *     sweep expiry berlaku penuh atasnya: posisi yang level likuidasinya
+ *     sudah dilewati harga 24 jam terakhir ikut tersapu). ASUMSI: entri
+ *     posisi lama tersebar mengikuti tempat harga paling banyak
+ *     diperdagangkan — ini perkiraan, BUKAN data posisi nyata; semua
+ *     angka turunan tetap dilabeli "estimasi". Stok awal + arus dOI 24 jam
+ *     = tidak double-counting (stok = posisi saat jendela dibuka, arus =
+ *     posisi baru setelah itu).
  *   - Distribusi leverage (ASUMSI — tidak ada sumber publik yang merilis
  *     distribusi leverage semua trader):
  *         5x:15%  10x:30%  20x:30%  50x:20%  100x:5%
@@ -92,10 +120,20 @@
      * lsRatio: [{t (detik), longPct}] pangsa long 0..1, ascending (boleh kosong
      *          -> longPct default 0,5).
      * opts: {levels} jumlah level harga (default 48).
+     * opts.standingOi: total OI agregasi (USD) pada AWAL jendela — stok
+     *          posisi lama yang masih terbuka saat jendela dibuka (> 0
+     *          mengaktifkan seed standing, lihat header STANDING OI).
+     * opts.historyCandles: [{close, vol}] candle untuk histogram sebaran
+     *          entri posisi lama (7 hari bila ada; default = candle jendela
+     *          24 jam sendiri). Bobot = volume (base asset); vol kosong/0
+     *          dihitung bobot 1.
      *
      * Return: {times[], levelPrices[], longGrid, shortGrid (Float64Array,
      * flat [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
-     * lo, hi, levelHeight, buckets}
+     * lo, hi, levelHeight, buckets,
+     * standing: null | {notional, longUsd, shortUsd, histCandles, histDays}}
+     * totals SUDAH mencakup seed standing (bila ada); standing merinci
+     * bagiannya supaya pemanggil bisa memisahkan stok vs arus dOI.
      * Satu sel = estimasi dolar posisi yang ke-liquid bila harga menyentuh
      * level itu pada bucket itu (BUKAN dolar yang pasti terlikuidasi).
      */
@@ -109,7 +147,7 @@
         var out = {
             times: [], levelPrices: [], longGrid: null, shortGrid: null,
             maxIntensity: 0, totals: { longUsd: 0, shortUsd: 0 },
-            lo: 0, hi: 0, levelHeight: 0, buckets: 0
+            lo: 0, hi: 0, levelHeight: 0, buckets: 0, standing: null
         };
         if (candles.length < 2) return out;
 
@@ -183,6 +221,71 @@
             }
         }
 
+        // ---- STANDING OI (seed posisi lama, bucket 0) ----
+        // Stok posisi yang sudah terbuka saat jendela dibuka. Karena entry
+        // aslinya tidak diketahui, sebarannya diasumsikan mengikuti histogram
+        // close candle histori (bobot volume): harga tempat paling banyak
+        // diperdagangkan = tempat paling banyak posisi lama dibuka. Entri di
+        // luar [lo, hi] gugur (bobotnya hilang — likuidasinya di luar grid
+        // yang digambar). Sisi long/short pakai rasio long/short di awal
+        // jendela. Sel seed masuk bucket 0 supaya sweep expiry (sweepGrid)
+        // memperlakukannya sebagai terbentuk di awal jendela.
+        var standingOi = num(opts.standingOi, 0);
+        if (standingOi > 0 && n > 0) {
+            var hist = Array.isArray(opts.historyCandles) && opts.historyCandles.length > 0
+                ? opts.historyCandles : cs;
+            var wPerLevel = new Float64Array(levels);
+            var wTotal = 0;
+            for (var h = 0; h < hist.length; h++) {
+                var hc = num(hist[h].close, NaN);
+                if (!(hc > 0)) continue;
+                var hLi = Math.floor((hc - lo) / levelHeight);
+                if (hLi < 0 || hLi >= levels) continue;
+                var hw = num(hist[h].vol, NaN);
+                if (!(hw > 0)) hw = 1;
+                wPerLevel[hLi] += hw;
+                wTotal += hw;
+            }
+            if (wTotal > 0) {
+                var longPct0 = valueAt(ls, cs[0].time, 'longPct', 0.5);
+                if (!(longPct0 >= 0 && longPct0 <= 1)) longPct0 = 0.5;
+                var stL = 0, stS = 0;
+                for (var sl = 0; sl < levels; sl++) {
+                    if (!(wPerLevel[sl] > 0)) continue;
+                    var entryNotional = standingOi * (wPerLevel[sl] / wTotal);
+                    var stLong = entryNotional * longPct0;
+                    var stShort = entryNotional * (1 - longPct0);
+                    stL += stLong; stS += stShort;
+                    // Entry di level sl: harga entry = harga level itu.
+                    var stEntry = levelPrices[sl];
+                    for (var sm = 0; sm < LEVERAGE_MIX.length; sm++) {
+                        var sLev = LEVERAGE_MIX[sm].lev, sW = LEVERAGE_MIX[sm].w;
+                        var sLpL = liquidationPrice(stEntry, sLev, 'long');
+                        var sLpS = liquidationPrice(stEntry, sLev, 'short');
+                        var sLiL = Math.floor((sLpL - lo) / levelHeight);
+                        var sLiS = Math.floor((sLpS - lo) / levelHeight);
+                        if (sLiL >= 0 && sLiL < levels) {
+                            var sVL = stLong * sW;
+                            longGrid[0 * levels + sLiL] += sVL;
+                            if (longGrid[sLiL] > maxI) maxI = longGrid[sLiL];
+                        }
+                        if (sLiS >= 0 && sLiS < levels) {
+                            var sVS = stShort * sW;
+                            shortGrid[0 * levels + sLiS] += sVS;
+                            if (shortGrid[sLiS] > maxI) maxI = shortGrid[sLiS];
+                        }
+                    }
+                }
+                totL += stL; totS += stS;
+                out.standing = {
+                    notional: standingOi, longUsd: stL, shortUsd: stS,
+                    histCandles: hist.length,
+                    histDays: hist.length > 0 && hist[0].time
+                        ? (cs[cs.length - 1].time - hist[0].time) / 86400 : 0
+                };
+            }
+        }
+
         out.times = times;
         out.levelPrices = levelPrices;
         out.longGrid = longGrid;
@@ -191,6 +294,81 @@
         out.totals = { longUsd: totL, shortUsd: totS };
         out.lo = lo; out.hi = hi; out.levelHeight = levelHeight; out.buckets = n;
         return out;
+    }
+
+    /**
+     * Gabung seri OI beberapa venue jadi satu seri agregasi (jumlah USD).
+     *
+     * seriesList: [{source, rows:[{t (detik), usd}]}] — tiap venue boleh
+     * punya panjang/cakupan berbeda (mis. Bitget v3 history hanya 30 bar
+     * = 7,5 jam terakhir). OI adalah STOK, jadi cakupan yang pendek
+     * TIDAK boleh membuat agregasi melonjak/turun saat venue itu muncul /
+     * hilang dari cakupan: venue di-backfill dengan nilai pertamanya untuk
+     * bucket sebelum observasi pertama, dan di-forward-fill dengan nilai
+     * terakhirnya untuk bucket setelah observasi terakhir — tanpa
+     * observasi baru, perubahannya diasumsikan 0, bukan entri/keluar
+     * posisi. Tanpa ini, Bitget yang baru muncul 7,5 jam lalu akan
+     * menciptakan lonjakan dOI palsu ~$2,2 Mlr di satu bucket.
+     * Timestamp disejajarkan ke bucket 900 detik; Bitget dikoreksi
+     * -1 bucket oleh fetcher-nya (timestamp-nya akhir periode, bukan
+     * awal). Venue yang duplikat timestamp dalam satu bucket: nilai
+     * terakhir menang.
+     *
+     * Return: {rows: [{t, usd}] ascending, padat per 900 dtk dari bucket
+     * terawal sampai terakhir (jumlah venue per bucket),
+     * venues: [label venue yang berkontribusi >= 1 titik],
+     * perVenue: {label: {points, firstUsd, lastUsd}}}
+     * Murni — dipakai Node (smoke test) dan browser (fetchOiHistory).
+     */
+    function mergeOiSeries(seriesList) {
+        var perVenue = {};
+        var venues = [];
+        var byVenue = [];
+        var list = Array.isArray(seriesList) ? seriesList : [];
+        for (var i = 0; i < list.length; i++) {
+            var s = list[i] || {};
+            var label = String(s.source || ('venue' + i));
+            var rows = Array.isArray(s.rows) ? s.rows : [];
+            if (rows.length === 0) continue;
+            var seen = {}; // bucket -> usd terakhir venue ini
+            for (var j = 0; j < rows.length; j++) {
+                var t = num(rows[j].t, NaN);
+                var usd = num(rows[j].usd, NaN);
+                if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(usd) || usd < 0) continue;
+                var b = Math.floor(t / 900) * 900;
+                seen[b] = usd;
+            }
+            var keys = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
+            if (keys.length === 0) continue;
+            venues.push(label);
+            perVenue[label] = { points: keys.length, firstUsd: seen[keys[0]], lastUsd: seen[keys[keys.length - 1]] };
+            byVenue.push({ label: label, keys: keys, seen: seen });
+        }
+        var merged = [];
+        if (byVenue.length === 0) return { rows: merged, venues: venues, perVenue: perVenue };
+        var minB = Infinity, maxB = -Infinity;
+        for (var v = 0; v < byVenue.length; v++) {
+            if (byVenue[v].keys[0] < minB) minB = byVenue[v].keys[0];
+            var lk = byVenue[v].keys[byVenue[v].keys.length - 1];
+            if (lk > maxB) maxB = lk;
+        }
+        // Pointer per venue: nilai berjalan (backfill = nilai pertama,
+        // forward-fill = nilai terakhir yang terlihat).
+        var ptr = [], cur = [];
+        for (var p = 0; p < byVenue.length; p++) { ptr.push(0); cur.push(byVenue[p].seen[byVenue[p].keys[0]]); }
+        for (var b = minB; b <= maxB; b += 900) {
+            var sum = 0;
+            for (var w = 0; w < byVenue.length; w++) {
+                var ks = byVenue[w].keys;
+                while (ptr[w] < ks.length && ks[ptr[w]] <= b) {
+                    cur[w] = byVenue[w].seen[ks[ptr[w]]];
+                    ptr[w]++;
+                }
+                sum += cur[w];
+            }
+            merged.push({ t: b, usd: sum });
+        }
+        return { rows: merged, venues: venues, perVenue: perVenue };
     }
 
     /** Total intensitas per level (dijumlahkan sepanjang waktu). */
@@ -427,56 +605,257 @@
         try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
     }
 
-    /* ---------- Sumber data: Binance (primer) -> Bybit (fallback) ------- */
+    /* ------ Sumber data OI: agregasi multi-venue (publik, tanpa key) ----- */
+    /* Tiap venue = 1 fetcher yang mengembalikan {source, rows:[{t, usd}]}
+     * atau reject bila venue itu gagal — fetchOiHistory menggabungkan yang
+     * berhasil via mergeOiSeries dan TIDAK PERNAH gagal total selama >= 1
+     * venue merespons (>= 10 titik). Verifikasi endpoint 30 Nov 2026:
+     *   Binance: /futures/data/openInterestHist (sumOpenInterestValue, USD).
+     *     CATATAN: path /fapi/v1/openInterestHist mengembalikan 404 HTML
+     *     lewat egress SOCKS NL (klines + LS ratio di host yang sama jalan),
+     *     jadi /futures/data dipakai primer, /fapi/v1 hanya fallback.
+     *     Direct dari VM: 451 geoblock; dari browser user (ID) jalan.
+     *   Bybit: /v5/market/open-interest, openInterest (BTC) x harga -> USD.
+     *     Direct dari VM: diblokir CloudFront (country); via SOCKS NL jalan.
+     *   OKX: /rubik/stat/contracts/open-interest-history, oiUsd langsung.
+     *     Direct dari VM jalan. (Path /public/open-interest-history 404 —
+     *     jangan pakai.)
+     *   Bitget: /api/v3/market/open-interest-history, openInterestValue
+     *     (USD). v2 TIDAK punya endpoint ini (404). Timestamp-nya AKHIR
+     *     periode (dokumen resmi) -> dikurangi 1 bucket (900 dtk) supaya
+     *     sejajar awal-periode venue lain. CATATAN: endpoint ini hanya
+     *     mengembalikan 30 bar terakhir (7,5 jam; param limit diabaikan) —
+     *     mergeOiSeries menanganinya via backfill/forward-fill.
+     *   HTX: /linear-swap-api/v1/swap_his_open_interest, amount_type=1,
+     *     field `value` (USD). Tanpa amount_type -> error 1066.
+     * Venue lain (Gate/BingX/MEXC/KuCoin/Bitunix/Hotcoin/Crypto.com/
+     * WhiteBIT/Deribit/Bitfinex/Kraken/Aster/Hyperliquid/Lighter) TIDAK
+     * punya endpoint OI-history publik tanpa key — lihat header file.
+     * Rasio long/short: Binance topLongShortPositionRatio (posisi top
+     * trader, tertimbang ukuran — primer sejak lane C) -> Binance
+     * globalLongShortAccountRatio -> Bybit account-ratio (fetchLsRatio);
+     * agregasi rasio antar-venue di luar scope lane ini. */
 
-    // OI 15m -> [{t (detik), usd}]. Binance: sumOpenInterestValue (USD).
-    // Bybit: openInterest (BTC) x harga -> USD.
-    function fetchOiHistory(symbol, refPrice) {
-        var url = 'https://fapi.binance.com/fapi/v1/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
-        return fetchJson(url).then(function (rows) {
-            if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_OI');
+    function oiBase(symbol) {
+        var s = String(symbol || '').toUpperCase();
+        return s.replace(/USDT$/, '').replace(/USD$/, '') || 'BTC';
+    }
+
+    function parseBinanceOiRows(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_OI');
+        var out = [];
+        for (var i = 0; i < rows.length; i++) {
+            var v = num(rows[i].sumOpenInterestValue, NaN);
+            var t = Math.floor(num(rows[i].timestamp) / 1000);
+            if (Number.isFinite(v) && t > 0) out.push({ t: t, usd: v });
+        }
+        if (out.length < 10) throw new Error('OI_TOO_SHORT');
+        return out;
+    }
+
+    function fetchOiVenueBinance(symbol) {
+        var u1 = 'https://fapi.binance.com/futures/data/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
+        var u2 = 'https://fapi.binance.com/fapi/v1/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
+        return fetchJson(u1).then(parseBinanceOiRows).catch(function () {
+            return fetchJson(u2).then(parseBinanceOiRows);
+        }).then(function (out) { return { source: 'Binance', rows: out }; });
+    }
+
+    function fetchOiVenueBybit(symbol, refPrice) {
+        var burl = 'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=' + symbol + '&intervalTime=15min&limit=200';
+        return fetchJson(burl).then(function (j) {
+            var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
+            if (!list || list.length === 0) throw new Error('BYBIT_OI_EMPTY');
+            if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_OI_' + j.retCode);
             var out = [];
-            for (var i = 0; i < rows.length; i++) {
-                var v = num(rows[i].sumOpenInterestValue, NaN);
-                var t = Math.floor(num(rows[i].timestamp) / 1000);
-                if (Number.isFinite(v) && t > 0) out.push({ t: t, usd: v });
+            for (var i = 0; i < list.length; i++) {
+                var btc = num(list[i].openInterest, NaN);
+                var t = Math.floor(num(list[i].timestamp) / 1000);
+                if (Number.isFinite(btc) && t > 0 && refPrice > 0) out.push({ t: t, usd: btc * refPrice });
             }
+            out.sort(function (a, b) { return a.t - b.t; });
             if (out.length < 10) throw new Error('OI_TOO_SHORT');
+            return { source: 'Bybit', rows: out };
+        });
+    }
+
+    function fetchOiVenueOkx(symbol) {
+        var inst = oiBase(symbol) + '-USDT-SWAP';
+        var url = 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instType=SWAP&instId=' + inst + '&period=15m&limit=100';
+        return fetchJson(url).then(function (j) {
+            if (!j || j.code !== '0' || !Array.isArray(j.data) || j.data.length === 0) throw new Error('OKX_OI_EMPTY');
+            var out = [];
+            for (var i = 0; i < j.data.length; i++) {
+                var r = j.data[i]; // [tsMs, oi, oiCcy, oiUsd]
+                if (!Array.isArray(r) || r.length < 4) continue;
+                var usd = num(r[3], NaN);
+                var t = Math.floor(num(r[0]) / 1000);
+                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
+            }
+            out.sort(function (a, b) { return a.t - b.t; });
+            if (out.length < 10) throw new Error('OI_TOO_SHORT');
+            return { source: 'OKX', rows: out };
+        });
+    }
+
+    function fetchOiVenueBitget(symbol) {
+        var url = 'https://api.bitget.com/api/v3/market/open-interest-history?symbol=' + symbol + '&period=15m';
+        return fetchJson(url).then(function (j) {
+            var list = j && j.data && Array.isArray(j.data.list) ? j.data.list : null;
+            if (!list || list.length === 0) throw new Error('BITGET_OI_EMPTY');
+            if (j.code !== '00000' && j.code !== 0) throw new Error('BITGET_OI_' + j.code);
+            var out = [];
+            for (var i = 0; i < list.length; i++) {
+                var usd = num(list[i].openInterestValue, NaN);
+                // Timestamp Bitget = AKHIR periode -> geser ke awal periode.
+                var t = Math.floor(num(list[i].timestamp) / 1000) - 900;
+                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
+            }
+            out.sort(function (a, b) { return a.t - b.t; });
+            if (out.length < 10) throw new Error('OI_TOO_SHORT');
+            return { source: 'Bitget', rows: out };
+        });
+    }
+
+    function fetchOiVenueHtx(symbol) {
+        var cc = oiBase(symbol) + '-USDT';
+        var url = 'https://api.hbdm.com/linear-swap-api/v1/swap_his_open_interest?contract_code=' + cc + '&period=15min&size=100&amount_type=1';
+        return fetchJson(url).then(function (j) {
+            var tick = j && j.data && Array.isArray(j.data.tick) ? j.data.tick : null;
+            if (!tick || tick.length === 0) throw new Error('HTX_OI_EMPTY');
+            if (j.status !== 'ok') throw new Error('HTX_OI_' + j.status);
+            var out = [];
+            for (var i = 0; i < tick.length; i++) {
+                var usd = num(tick[i].value, NaN);
+                var t = Math.floor(num(tick[i].ts) / 1000);
+                if (Number.isFinite(usd) && t > 0) out.push({ t: t, usd: usd });
+            }
+            out.sort(function (a, b) { return a.t - b.t; });
+            if (out.length < 10) throw new Error('OI_TOO_SHORT');
+            return { source: 'HTX', rows: out };
+        });
+    }
+
+    // Registry venue OI (urutan = prioritas tampil di source line).
+    var OI_VENUES = [
+        { key: 'Binance', fetch: function (symbol, refPrice) { return fetchOiVenueBinance(symbol); } },
+        { key: 'Bybit', fetch: function (symbol, refPrice) { return fetchOiVenueBybit(symbol, refPrice); } },
+        { key: 'OKX', fetch: function (symbol, refPrice) { return fetchOiVenueOkx(symbol); } },
+        { key: 'Bitget', fetch: function (symbol, refPrice) { return fetchOiVenueBitget(symbol); } },
+        { key: 'HTX', fetch: function (symbol, refPrice) { return fetchOiVenueHtx(symbol); } }
+    ];
+
+    // OI 15m TERAGREGASI -> {source (venue kontributor, dipisah '+'),
+    // rows:[{t, usd}], venues:[...], perVenue:{label:{points,firstUsd,lastUsd}}}.
+    // Tiap venue gagal sendiri-sendiri; total gagal hanya bila SEMUA venue
+    // gagal / terlalu pendek — chart tetap jalan selama >= 1 venue merespons.
+    function fetchOiHistory(symbol, refPrice) {
+        var jobs = OI_VENUES.map(function (v) {
+            return v.fetch(symbol, refPrice).then(function (r) { return r; }, function () { return null; });
+        });
+        return Promise.all(jobs).then(function (results) {
+            var ok = [];
+            for (var i = 0; i < results.length; i++) {
+                if (results[i] && Array.isArray(results[i].rows) && results[i].rows.length >= 10) ok.push(results[i]);
+            }
+            if (ok.length === 0) throw new Error('OI_ALL_VENUES_FAILED');
+            var merged = mergeOiSeries(ok);
+            if (merged.rows.length < 10) throw new Error('OI_TOO_SHORT');
+            return {
+                source: merged.venues.join('+'),
+                rows: merged.rows,
+                venues: merged.venues,
+                perVenue: merged.perVenue
+            };
+        });
+    }
+
+    // Klines 15m 7 hari (672 bar) untuk histogram standing OI.
+    // Binance limit 672 -> Bybit limit 672 -> OKX limit 300 (~3,1 hari).
+    // Gagal semua = reject; pemanggil fallback ke candle 24 jam.
+    function fetchCandles7d(symbol) {
+        var burl = 'https://fapi.binance.com/fapi/v1/klines?symbol=' + symbol + '&interval=15m&limit=672';
+        return fetchJson(burl).then(function (rows) {
+            var out = normalizeKlines(rows);
+            if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
             return { source: 'Binance', rows: out };
         }).catch(function () {
-            // Fallback Bybit (publik, tanpa key).
-            var burl = 'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=' + symbol + '&intervalTime=15min&limit=200';
-            return fetchJson(burl).then(function (j) {
+            var yurl = 'https://api.bybit.com/v5/market/kline?category=linear&symbol=' + symbol + '&interval=15&limit=672';
+            return fetchJson(yurl).then(function (j) {
                 var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
-                if (!list || list.length === 0) throw new Error('BYBIT_OI_EMPTY');
-                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_OI_' + j.retCode);
-                var out = [];
+                if (!list || list.length === 0) throw new Error('BYBIT_KLINE7D_EMPTY');
+                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_KLINE7D_' + j.retCode);
+                var rows = [];
                 for (var i = 0; i < list.length; i++) {
-                    var btc = num(list[i].openInterest, NaN);
-                    var t = Math.floor(num(list[i].timestamp) / 1000);
-                    if (Number.isFinite(btc) && t > 0 && refPrice > 0) out.push({ t: t, usd: btc * refPrice });
+                    var e = list[i];
+                    if (!Array.isArray(e) || e.length < 6) continue;
+                    rows.push([Number(e[0]), String(e[1]), String(e[2]), String(e[3]), String(e[4]), String(e[5])]);
                 }
-                out.sort(function (a, b) { return a.t - b.t; });
-                if (out.length < 10) throw new Error('OI_TOO_SHORT');
+                rows.sort(function (a, b) { return a[0] - b[0]; });
+                var out = normalizeKlines(rows);
+                if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
                 return { source: 'Bybit', rows: out };
+            });
+        }).catch(function () {
+            var inst = oiBase(symbol) + '-USDT-SWAP';
+            var ourl = 'https://www.okx.com/api/v5/market/candles?instId=' + inst + '&bar=15m&limit=300';
+            return fetchJson(ourl).then(function (j) {
+                if (!j || j.code !== '0' || !Array.isArray(j.data) || j.data.length === 0) throw new Error('OKX_KLINE7D_EMPTY');
+                // OKX: [tsMs, open, high, low, close, vol, volCcy, volCcyQuote, confirm]
+                var rows = [];
+                for (var i = 0; i < j.data.length; i++) {
+                    var r = j.data[i];
+                    if (!Array.isArray(r) || r.length < 6) continue;
+                    rows.push([Number(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4]), String(r[5])]);
+                }
+                rows.sort(function (a, b) { return a[0] - b[0]; });
+                var out = normalizeKlines(rows);
+                if (out.length < 100) throw new Error('KLINES7D_TOO_SHORT');
+                return { source: 'OKX', rows: out };
             });
         });
     }
 
-    // Rasio long/short 15m -> [{t, longPct}]. Binance: longAccount (fraksi).
-    // Bybit: buyRatio (fraksi akun long).
+    // Rasio long/short 15m -> [{t, longPct}].
+    // PRIMER (sejak lane C, 30 Nov 2026): Binance topLongShortPositionRatio —
+    // pangsa POSISI long/short top 20% akun bermargin terbesar, TERTIMBANG
+    // UKURAN POSISI. Dokumen Binance: "Long Position % = Long positions of
+    // top traders / Total open positions of top traders" (field JSON-nya
+    // tetap bernama longAccount). Ini satu-satunya rasio publik yang
+    // mengukur UANG, bukan kepala — yang dibutuhkan untuk membagi OI
+    // (notional) ke long/short. Efek terukur pada fixture lane A (OI
+    // 5-venue + standing, harga ~$59.406): split grid 76,1/23,9 ->
+    // 66,7/33,3; top long $91,47M -> $80,21M @ 58.718, top short
+    // $25,38M -> $35,25M @ 61.006 (ref Coinglass Model 1 19:19 WIB:
+    // ~$53,81M @ 58.820 / ~$59,58M @ 61.228 — masih timpang, tapi membaik
+    // di kedua sisi; level tetap dalam 0,4% dari Coinglass).
+    // BATAS YANG DICATAT JUJUR: ini subgroup top trader Binance saja,
+    // bukan seluruh pasar — rasio ukuran seluruh pasar selalu 1 (setiap
+    // long ada short-nya), jadi angka ini BUKAN pangsa notional pasar.
+    // Fallback berurutan: globalLongShortAccountRatio (pangsa AKUN long)
+    // -> Bybit account-ratio (buyRatio, pangsa akun). Agregasi rasio
+    // antar-venue di luar scope; source dicatat di S.lsSource supaya
+    // legend bisa menyebutkannya.
+    function parseBinanceLsRows(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_LS');
+        var out = [];
+        for (var i = 0; i < rows.length; i++) {
+            var lp = num(rows[i].longAccount, NaN);
+            var t = Math.floor(num(rows[i].timestamp) / 1000);
+            if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
+        }
+        if (out.length < 10) throw new Error('LS_TOO_SHORT');
+        return out;
+    }
     function fetchLsRatio(symbol) {
-        var url = 'https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=' + symbol + '&period=15m&limit=100';
-        return fetchJson(url).then(function (rows) {
-            if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_LS');
-            var out = [];
-            for (var i = 0; i < rows.length; i++) {
-                var lp = num(rows[i].longAccount, NaN);
-                var t = Math.floor(num(rows[i].timestamp) / 1000);
-                if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
-            }
-            if (out.length < 10) throw new Error('LS_TOO_SHORT');
-            return { source: 'Binance', rows: out };
+        var posUrl = 'https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=' + symbol + '&period=15m&limit=100';
+        var acctUrl = 'https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=' + symbol + '&period=15m&limit=100';
+        return fetchJson(posUrl).then(function (rows) {
+            return { source: 'Binance (posisi top trader)', rows: parseBinanceLsRows(rows) };
+        }).catch(function () {
+            return fetchJson(acctUrl).then(function (rows) {
+                return { source: 'Binance (akun)', rows: parseBinanceLsRows(rows) };
+            });
         }).catch(function () {
             var burl = 'https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=' + symbol + '&period=15min&limit=100';
             return fetchJson(burl).then(function (j) {
@@ -491,7 +870,7 @@
                 }
                 out.sort(function (a, b) { return a.t - b.t; });
                 if (out.length < 10) throw new Error('LS_TOO_SHORT');
-                return { source: 'Bybit', rows: out };
+                return { source: 'Bybit (akun)', rows: out };
             });
         });
     }
@@ -676,6 +1055,10 @@
                 events: [],
                 depthBand: null,
                 source: null,
+                lsSource: null,    // sumber rasio long/short (refresh terakhir)
+                venues: [],        // venue OI yang berkontribusi (refresh terakhir)
+                perVenueOi: null,  // {venue: {points, firstUsd, lastUsd}}
+                standing: null,    // {notional, longUsd, shortUsd, ...} seed standing OI
                 sweepPath: null,       // [{t, lo, hi}] rentang harga pasca-grid
                 sweptCount: 0,         // sel yang terhapus karena tersapu
                 renderThreshold: 0.85, // ambang tampil sel (log-normalisasi)
@@ -928,15 +1311,44 @@
                     candlesP,
                     fetchOiHistory(pair, price > 0 ? price : NaN),
                     fetchLsRatio(pair).catch(function () { return { source: '—', rows: [] }; }),
-                    fetchDepthBand(pair, price > 0 ? price : NaN).catch(function () { return null; })
+                    fetchDepthBand(pair, price > 0 ? price : NaN).catch(function () { return null; }),
+                    fetchCandles7d(pair).catch(function () { return null; })
                 ]).then(function (parts) {
                     if (session !== S.session) return false;
                     var candles = parts[0].rows;
-                    var oi = parts[1].rows;
+                    var oiRes = parts[1];
+                    var oi = oiRes.rows;
                     var ls = parts[2].rows;
+                    S.lsSource = parts[2].source || null;
                     S.depthBand = parts[3];
-                    S.source = parts[1].source;
-                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls });
+                    S.source = oiRes.source;
+                    // Venue yang benar-benar berkontribusi (untuk legend —
+                    // lane UI membaca daftar ini dari getState()).
+                    S.venues = oiRes.venues || [];
+                    S.perVenueOi = oiRes.perVenue || null;
+                    // Standing OI: total OI agregasi pada awal jendela
+                    // (nilai terakhir <= open candle pertama; bila tidak
+                    // ada, titik OI pertama yang tersedia).
+                    var standingOi = 0;
+                    if (candles.length > 0 && oi.length > 0) {
+                        var t0 = candles[0].time;
+                        var sv = NaN;
+                        for (var oiI = 0; oiI < oi.length; oiI++) {
+                            if (oi[oiI].t <= t0) sv = oi[oiI].usd;
+                            else break;
+                        }
+                        if (!Number.isFinite(sv)) sv = oi[0].usd;
+                        if (sv > 0) standingOi = sv;
+                    }
+                    // Histogram standing: candle 7 hari bila fetch-nya
+                    // berhasil (>= 100 bar), fallback candle 24 jam.
+                    var histCandles = candles;
+                    var hist7d = parts[4];
+                    if (hist7d && Array.isArray(hist7d.rows) && hist7d.rows.length >= 100) {
+                        histCandles = hist7d.rows;
+                    }
+                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls, standingOi: standingOi, historyCandles: histCandles });
+                    S.standing = grid.standing || null;
                     if (!grid || !grid.longGrid || grid.buckets < 10) {
                         throw new Error('GRID_TOO_SHORT');
                     }
@@ -1391,9 +1803,30 @@
                     }
                     var thrPct = Math.round((S.renderThreshold || 0.85) * 100);
                     var thrUsd = formatUsdCompact(S.renderThresholdUsd || 0);
-                    leg.innerHTML = '<span class="liq-legend-title" title="Estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti. Hanya klaster di atas ambang yang digambar.">Peta Panas Likuidasi · estimasi</span>'
+                    // Model 1 = SATU-SATUNYA model yang ada: OI agregasi
+                    // multi-venue + standing OI + dOI 24 jam, split long/
+                    // short pakai rasio posisi top trader Binance, dipetakan
+                    // ke harga likuidasi lewat LEVERAGE_MIX. Tidak ada
+                    // Model 2/3 — jangan dipalsukan di UI (lihat laporan
+                    // lane C untuk apa yang dibutuhkan Model 2/3).
+                    // Ujung kiri bar = ambang gambar (>=85%), BUKAN 0%:
+                    // sel di bawah ambang memang tidak digambar, jadi
+                    // label 0% akan salah.
+                    var modelTip = 'Model 1 (satu-satunya model): estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti. Hanya klaster di atas ambang ' + thrPct + '% yang digambar. Split long/short: ' + (S.lsSource || '—') + '.';
+                    // Source line: HANYA venue yang benar-benar
+                    // berkontribusi di refresh terakhir (S.venues), bukan
+                    // daftar venue yang dicoba.
+                    var venueTxt = (S.venues && S.venues.length > 0)
+                        ? S.venues.join(' · ')
+                        : String(S.source || '').split('+').join(' · ');
+                    var standingTxt = '';
+                    if (S.standing && S.standing.notional > 0) {
+                        var stDays = Math.max(1, Math.round(num(S.standing.histDays, 0) || 0));
+                        standingTxt = ' · termasuk OI berdiri ' + stDays + ' hari';
+                    }
+                    leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(modelTip) + '">Peta Panas Likuidasi <span class="liq-legend-model">Model 1</span> · estimasi</span>'
                         + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
-                        + '<span class="liq-legend-meta">' + escapeHtml(S.source || '') + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + '</span>';
+                        + '<span class="liq-legend-meta">Sumber OI: ' + escapeHtml(venueTxt) + standingTxt + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + '</span>';
                     return;
                 }
                 leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
@@ -1461,6 +1894,10 @@
                 S.hlLinesNear = [];
                 S.events = [];
                 S.depthBand = null;
+                S.lsSource = null;
+                S.venues = [];
+                S.perVenueOi = null;
+                S.standing = null;
                 S.status = 'idle';
                 if (!attachChart()) {
                     // Chart belum siap (boot masih jalan) — lifecycle akan
@@ -1532,9 +1969,21 @@
                         visible: S.visible, pair: S.pair, status: S.status,
                         source: S.source, updatedAt: S.updatedAt,
                         clusters: S.clusters, hlCount: S.hlLines.length,
+                        // Garis likuidasi wallet HL (data asli, bukan
+                        // estimasi) — label/side/liqPrice/notional saja.
+                        hlLines: (S.hlLines || []).map(function (l) {
+                            return { label: l.label, side: l.side, liqPrice: l.liqPrice, notional: l.notional };
+                        }),
                         events: S.events.length,
                         sweptCount: S.sweptCount || 0,
-                        renderThreshold: S.renderThreshold
+                        renderThreshold: S.renderThreshold,
+                        // Multi-venue OI (untuk legend — lane UI): hanya
+                        // venue yang benar-benar berkontribusi.
+                        venues: (S.venues || []).slice(),
+                        lsSource: S.lsSource || null,
+                        perVenueOi: S.perVenueOi || null,
+                        standingOiUsd: (S.standing && S.standing.notional) || 0,
+                        standing: S.standing || null
                     };
                 },
                 // exposed for tests
@@ -1550,6 +1999,14 @@
         PRICE_LEVELS: PRICE_LEVELS,
         liquidationPrice: liquidationPrice,
         buildIntensityGrid: buildIntensityGrid,
+        mergeOiSeries: mergeOiSeries,
+        OI_VENUE_KEYS: OI_VENUES.map(function (v) { return v.key; }),
+        // Fetch OI agregasi + candle 7 hari (dipakai smoke test Node dan
+        // lane kalibrasi; di browser tersedia sebagai
+        // LiquidationHeatmap.fetchOiHistory).
+        fetchOiHistory: fetchOiHistory,
+        fetchCandles7d: fetchCandles7d,
+        fetchLsRatio: fetchLsRatio,
         sweepGrid: sweepGrid,
         aggregateLevels: aggregateLevels,
         topClusters: topClusters,

@@ -21,19 +21,42 @@
  * (src/engines/liquidationHeatmap.js). Baseline: klaster ACAK (seed tetap)
  * dengan prosedur + dedup + kriteria yang IDENTIK.
  *
- * Usage: node scripts/liquidation-backtest.mjs
+ * Usage: node scripts/liquidation-backtest.mjs [--data <cache.json>] [--mix <mix.json>] [--out <result.json>] [--cache-out <cache.json>]
+ *   --data: pakai snapshot data beku (cache) alih-alih fetch live — untuk
+ *     perbandingan before/after yang adil (data IDENTIK).
+ *   --mix:  pakai leverage mix lain (JSON: {"mix":[{"lev":5,"w":0.15},...],
+ *     "mm":0.005} atau array mix saja). Engine dimuat via
+ *     scripts/engine-variant.mjs (tukar in-memory, file engine tak disentuh).
+ *   --out:  tulis hasil ke path lain (default
+ *     scripts/liquidation-backtest-result.json).
+ *   --cache-out: tulis data mentah hasil fetch ke cache (untuk dibekukan).
  * Output: scripts/liquidation-backtest-result.json + ringkasan stdout.
  */
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { createRequire } from 'node:module';
+import { loadEngineVariant, BASE_MIX, BASE_MM } from './engine-variant.mjs';
 
-const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(__dirname, '..');
-const ENGINE = require(join(ROOT, 'src/engines/liquidationHeatmap.js'));
+
+function argVal(flag) {
+    const i = process.argv.indexOf(flag);
+    return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+}
+
+// Mix override (opsional): --mix <path JSON>. Tanpa flag = mix bawaan engine.
+let MIX_USED = BASE_MIX;
+let MM_USED = BASE_MM;
+const mixPath = argVal('--mix');
+if (mixPath) {
+    const parsed = JSON.parse(readFileSync(mixPath, 'utf8'));
+    const arr = Array.isArray(parsed) ? parsed : parsed.mix;
+    if (!Array.isArray(arr)) throw new Error('--mix: JSON harus array mix atau {"mix":[...],"mm":...}');
+    MIX_USED = arr;
+    if (parsed && parsed.mm != null) MM_USED = parsed.mm;
+}
+const ENGINE = loadEngineVariant({ mix: MIX_USED, mm: MM_USED });
 
 const SOCKS = '127.0.0.1:11083';
 const SYMBOL = 'BTCUSDT';
@@ -141,13 +164,27 @@ function median(arr) {
 
 async function main() {
     console.log('== Liquidation heatmap backtest ==');
-    console.log('Mengambil data Bybit (7 hari) via SOCKS NL + OKX liquidations (direct)...');
-    const [candles, oiRaw, lsRaw, liq] = await Promise.all([
-        fetchBybitKlines(7),
-        fetchBybitPaged('open-interest?category=linear&symbol=BTCUSDT&intervalTime=15min', 200),
-        fetchBybitPaged('account-ratio?category=linear&symbol=BTCUSDT&period=15min', 500),
-        fetchOkxLiquidations(),
-    ]);
+    const dataPath = argVal('--data');
+    const cacheOutPath = argVal('--cache-out');
+    let candles, oiRaw, lsRaw, liq;
+    if (dataPath) {
+        console.log('Memakai snapshot data beku: ' + dataPath);
+        const cached = JSON.parse(readFileSync(dataPath, 'utf8'));
+        candles = cached.candles; oiRaw = cached.oiRaw; lsRaw = cached.lsRaw; liq = cached.liq;
+        console.log(`(cache ${cached.fetchedAt || '?'}: klines ${candles.length} | OI ${oiRaw.length} | LS ${lsRaw.length} | OKX liq ${liq.length})`);
+    } else {
+        console.log('Mengambil data Bybit (7 hari) via SOCKS NL + OKX liquidations (direct)...');
+        [candles, oiRaw, lsRaw, liq] = await Promise.all([
+            fetchBybitKlines(7),
+            fetchBybitPaged('open-interest?category=linear&symbol=BTCUSDT&intervalTime=15min', 200),
+            fetchBybitPaged('account-ratio?category=linear&symbol=BTCUSDT&period=15min', 500),
+            fetchOkxLiquidations(),
+        ]);
+        if (cacheOutPath) {
+            writeFileSync(cacheOutPath, JSON.stringify({ fetchedAt: new Date().toISOString(), candles, oiRaw, lsRaw, liq }, null, 2));
+            console.log('Snapshot data ditulis: ' + cacheOutPath);
+        }
+    }
     console.log(`klines: ${candles.length} bar | OI rows: ${oiRaw.length} | LS rows: ${lsRaw.length} | OKX liq events: ${liq.length}`);
 
     const closeByTime = new Map(candles.map((c) => [c.time, c.close]));
@@ -322,6 +359,8 @@ async function main() {
     const result = {
         generatedAt: new Date().toISOString(),
         symbol: SYMBOL,
+        mix: { leverage: MIX_USED, mm: MM_USED },
+        dataSource: dataPath ? ('frozen cache: ' + dataPath) : 'live fetch (Bybit 7d via SOCKS + OKX tape direct)',
         criteria: {
             tape: 'hit = sweep +-0.5% + OKX liq >= $100k dalam +-0.5% harga, window 6 jam; hanya prediksi yang window-nya tertutup penuh tape',
             proxy: 'hit = sweep +-0.5% + OI turun >= $30 jt dalam 2 jam setelah sapuan (strict: >= $100 jt)',
@@ -340,11 +379,11 @@ async function main() {
             'OKX tape hanya ~22 event / ~21 jam dan tidak mencakup semua likuidasi — hit-rate tape mengecilkan (understate) akurasi sebenarnya; n kecil = noisy.',
             'Proxy OI-drop ikut menghitung penutupan sukarela — baca sebagai "level itu penting", bukan bukti likuidasi.',
             'Input estimator dari Bybit (fapi Binance geo-block dari VM ini); engine browser memakai Binance primer + fallback Bybit — model dan parameternya sama.',
-            'Distribusi leverage adalah asumsi (5x:15%, 10x:30%, 20x:30%, 50x:20%, 100x:5%); mm 0,5%.',
+            'Distribusi leverage yang dipakai run ini: ' + MIX_USED.map((m) => m.lev + 'x:' + Math.round(m.w * 100) + '%').join(', ') + '; mm ' + (MM_USED * 100) + '%.',
         ],
     };
 
-    const outPath = join(__dirname, 'liquidation-backtest-result.json');
+    const outPath = argVal('--out') || join(__dirname, 'liquidation-backtest-result.json');
     writeFileSync(outPath, JSON.stringify(result, null, 2));
     const pct = (r) => (r * 100).toFixed(1) + '%';
     console.log('\n== HASIL ==');
