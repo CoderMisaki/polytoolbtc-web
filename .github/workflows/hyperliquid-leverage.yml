@@ -1,0 +1,56 @@
+# Hyperliquid leverage calibration data for the liquidation heatmap.
+#
+# Every 10 min this samples up to 1,500 Hyperliquid wallets (stratified by
+# accountValue from the static leaderboard file) via clearinghouseState and
+# writes measured leverage mix + exact liquidation-price bands to
+# data/hyperliquid-leverage.json (schema: scripts/hyperliquid-leverage-schema.md).
+# The heatmap engine reads that file; the built-in assumed LEVERAGE_MIX is
+# only a fallback when the file is missing/stale/thin (schema §7).
+#
+# Safety: the sampler writes atomically and exits non-zero WITHOUT touching
+# the previous good file when discovery/fetch/mark-price data is unusable,
+# so a failed run never corrupts the file (staleness rule applies instead).
+# The commit step below only runs on sampler success.
+# Runs are serialized (concurrency group) because a slow runner could
+# otherwise overlap the next 10-min tick; queued runs wait, never cancel.
+# Workflow triggers only on schedule + manual dispatch, NOT on push, so
+# its own commits never trigger a new run (no loop).
+
+name: hyperliquid-leverage
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hyperliquid-leverage
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Sample Hyperliquid leverage
+        run: node scripts/hyperliquid-sampler.mjs
+      - name: Validate JSON
+        run: node -e "const j=require('./data/hyperliquid-leverage.json'); if(j.schemaVersion!==1||!j.sample||!j.leverage||!j.coverage) throw new Error('bad schema'); console.log('ok', j.sample.sampledWallets, 'wallets,', j.sample.positionsTotal, 'positions,', j.generatedAt)"
+      - name: Commit leverage data bila berubah
+        run: |
+          git config user.name CoderMisaki
+          git config user.email izkalavender@gmail.com
+          git add data/hyperliquid-leverage.json
+          git diff --cached --quiet && exit 0
+          git commit -m "hyperliquid-leverage: auto"
+          # snapshot.yml auto-commits data/ every 10 min too; rebase onto
+          # latest main first so this push never clobbers it.
+          git pull --rebase origin main || true
+          git push || (git pull --rebase origin main && git push)
