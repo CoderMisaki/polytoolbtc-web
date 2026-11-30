@@ -1,0 +1,120 @@
+{
+  "generatedAt": "2026-11-30T13:33:26.275Z",
+  "symbol": "BTCUSDT",
+  "mix": {
+    "leverage": [
+      {
+        "lev": 1,
+        "w": 0.026811594202898553
+      },
+      {
+        "lev": 2,
+        "w": 0.018840579710144932
+      },
+      {
+        "lev": 3,
+        "w": 0.2376811594202899
+      },
+      {
+        "lev": 5,
+        "w": 0.20289855072463772
+      },
+      {
+        "lev": 10,
+        "w": 0.2659420289855073
+      },
+      {
+        "lev": 15,
+        "w": 0.0028985507246376816
+      },
+      {
+        "lev": 20,
+        "w": 0.18768115942028987
+      },
+      {
+        "lev": 25,
+        "w": 0.02028985507246377
+      },
+      {
+        "lev": 30,
+        "w": 0.004347826086956523
+      },
+      {
+        "lev": 40,
+        "w": 0.03260869565217392
+      }
+    ],
+    "mm": 0.005
+  },
+  "dataSource": "frozen cache: scripts/calibration/data-cache.json",
+  "criteria": {
+    "tape": "hit = sweep +-0.5% + OKX liq >= $100k dalam +-0.5% harga, window 6 jam; hanya prediksi yang window-nya tertutup penuh tape",
+    "proxy": "hit = sweep +-0.5% + OI turun >= $30 jt dalam 2 jam setelah sapuan (strict: >= $100 jt)"
+  },
+  "data": {
+    "candles": 672,
+    "oiRows": 672,
+    "lsRows": 5000,
+    "okxEvents": 20,
+    "okxTapeSpanHours": 23.62,
+    "okxTotalUsd": 149232604
+  },
+  "model": {
+    "tape": {
+      "n": 31,
+      "hits": 14,
+      "hitRate": 0.45161290322580644,
+      "sweeps": 21,
+      "sweepRate": 0.6774193548387096,
+      "medianErrUsd": 84.69201613459518,
+      "medianErrPct": 0.0014000888143864427,
+      "matchedUsdUnique": 143425140
+    },
+    "proxy30m": {
+      "n": 380,
+      "hits": 60,
+      "hitRate": 0.15789473684210525,
+      "sweeps": 224,
+      "sweepRate": 0.5894736842105263
+    },
+    "proxy100m": {
+      "n": 380,
+      "hits": 11,
+      "hitRate": 0.02894736842105263,
+      "sweeps": 224,
+      "sweepRate": 0.5894736842105263
+    }
+  },
+  "baseline": {
+    "tape": {
+      "n": 120,
+      "hits": 36,
+      "hitRate": 0.3,
+      "sweeps": 93,
+      "sweepRate": 0.775,
+      "medianErrUsd": 127.32406747557252,
+      "medianErrPct": 0.0021495626516124236,
+      "matchedUsdUnique": 143990670
+    },
+    "proxy30m": {
+      "n": 1071,
+      "hits": 250,
+      "hitRate": 0.2334267040149393,
+      "sweeps": 662,
+      "sweepRate": 0.6181139122315593
+    },
+    "proxy100m": {
+      "n": 1071,
+      "hits": 45,
+      "hitRate": 0.04201680672268908,
+      "sweeps": 662,
+      "sweepRate": 0.6181139122315593
+    }
+  },
+  "notes": [
+    "OKX tape hanya ~22 event / ~21 jam dan tidak mencakup semua likuidasi — hit-rate tape mengecilkan (understate) akurasi sebenarnya; n kecil = noisy.",
+    "Proxy OI-drop ikut menghitung penutupan sukarela — baca sebagai \"level itu penting\", bukan bukti likuidasi.",
+    "Input estimator dari Bybit (fapi Binance geo-block dari VM ini); engine browser memakai Binance primer + fallback Bybit — model dan parameternya sama.",
+    "Distribusi leverage yang dipakai run ini: 1x:3%, 2x:2%, 3x:24%, 5x:20%, 10x:27%, 15x:0%, 20x:19%, 25x:2%, 30x:0%, 40x:3%; mm 0.5%."
+  ]
+}

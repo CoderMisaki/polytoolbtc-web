@@ -134,3 +134,35 @@ n=34 — tetap tidak signifikan); di proxy model tetap DI BAWAH acak.
 - `git status`: hanya `M scripts/liquidation-backtest.mjs` + file baru di
   `scripts/calibration/` + `scripts/engine-variant.mjs`; engine, bandar
   snapshot/watch logic, dan file lain tidak tersentuh. Tidak ada commit/push.
+
+## Addendum lane 3 (30 Nov 2026, ~21:00 WIB) — mix leverage TERUKUR
+
+Detail penuh: `scripts/calibration/lane3-notes.md`. Ringkasnya:
+
+- Mix sampel Hyperliquid PRODUKSI (file 13:29 UTC, leaderboard-
+  stratified, 295 wallet / 1.380 posisi; global median 10x, BTC byCoin
+  median 20x dengan 40x:34,9%) vs mix asumsi, data beku SAMA:
+  tape OKX global **14/31 (45,2%, medErr $85)**, BTC **14/32 (43,8%,
+  medErr $76)** vs asumsi **14/34 (41,2%, medErr $76)** — hit IDENTIK
+  (14) di semua run; proxy $30 jt global **60/380 (15,8%)**, BTC
+  **74/380 (19,5%)** vs asumsi **65/353 (18,4%)**. **Tidak ada perbaikan
+  yang jelas; bar adopsi (+5pp DAN +3 hit) TIDAK terpenuhi.** Mix sampel
+  tetap diadopsi karena ia PENGUKURAN (asumsi lama terbukti salah di
+  leverage tinggi), bukan karena backtest membaik. (Angka backtest
+  pertama lane ini — mix fixture recentTrades median 5x — sudah
+  superseded dan tidak berlaku.)
+- Rerun baseline mereproduksi `result-before.json` PERSIS — prosedur valid.
+- Engine kini membaca `data/hyperliquid-leverage.json` (fallback mix
+  bawaan bila hilang/basi/rusak; sampel tipis -> mix dipakai, overlay
+  liqPx tidak; byCoin dipakai bila total >= 50). Lapisan stop-loss
+  DITOLAK: 0 trigger order di 13.343 open order sampel lane 1 DAN 0 di
+  file produksi pertama — omit dengan catatan di legend + header engine.
+- File baru: `sampled-mix.json`, `sampled-mix-btc.json`,
+  `result-baseline-rerun.json`, `result-sampled.json`,
+  `result-sampled-btc.json`, `lane3-notes.md`, `derive-sampled-mix.mjs`,
+  `scripts/test-leverage.mjs` (57 checks lolos, termasuk 8 checks
+  terhadap file produksi live); engine disentuh (mix sumber + overlay +
+  legend), `test-sweep.mjs` tetap 22/22.
+- Browser headless 390/768/1440: 0 console error, 0 exception; legend
+  live "Leverage: data Hyperliquid (leaderboard, n=295 wallet / 1380
+  posisi, 13:29) · Stop-loss: 0 order di sampel (tidak digambar)".

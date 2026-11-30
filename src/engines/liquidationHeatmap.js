@@ -40,9 +40,55 @@
  *     angka turunan tetap dilabeli "estimasi". Stok awal + arus dOI 24 jam
  *     = tidak double-counting (stok = posisi saat jendela dibuka, arus =
  *     posisi baru setelah itu).
- *   - Distribusi leverage (ASUMSI — tidak ada sumber publik yang merilis
- *     distribusi leverage semua trader):
+ *   - Distribusi leverage (ASUMSI BAWAAN — tidak ada sumber publik yang
+ *     merilis distribusi leverage semua trader):
  *         5x:15%  10x:30%  20x:30%  50x:20%  100x:5%
+ *     Sejak lane 3 (30 Nov 2026) mix ini HANYA fallback. Bila file
+ *     data/hyperliquid-leverage.json segar (< 30 menit) dan memadai
+ *     (>= 100 wallet berposisi, >= 500 posisi), engine memakai mix
+ *     TERUKUR dari sampel Hyperliquid (leverageBucketsToMix — bucket
+ *     1-2x…100+x, representasi tepi-bawah bucket; lihat fungsi itu
+ *     untuk validasi median/mean). Sampel produksi pertama (30 Nov 2026,
+ *     leaderboard-stratified, n=1.380 posisi, 295 wallet berposisi):
+ *     median global 10x, mean 10,26x; BTC byCoin (n=129) median 20x,
+ *     mean 23,11x, 40x:34,9% — dan TIDAK ADA posisi di atas 50x di
+ *     sampel mana pun. Mix asumsi lama melebih-lebihkan leverage tinggi
+ *     (25% bobot di 50-100x) dan salah menaruh bobot BTC (30% di 20x
+ *     vs 34,9% nyata di 40x).
+ *     KEPUTUSAN SKEW (lane 3): mix sampel dipakai untuk SEMUA venue,
+ *     bukan Hyperliquid saja. Alasannya: OI diagregasi multi-venue dan
+ *     porsi Hyperliquid per venue tidak diketahui (HL bahkan tidak
+ *     punya endpoint OI-history publik), jadi mix tidak bisa dipecah
+ *     per venue. Konsekuensinya: bila trader Binance/Bybit memakai
+ *     leverage lebih tinggi dari trader HL, klaster model duduk
+ *     TERLALU JAUH dari harga (leverage rendah = likuidasi lebih
+ *     jauh dari entry), dan sebaliknya. Ini DILABELI di legend
+ *     ("Leverage: data Hyperliquid…") dan di tooltip Model 1 — bukan
+ *     disembunyikan. Sampelnya sendiri bias: discovery recentTrades
+ *     over-sampling wallet hiperaktif (89,5% berposisi, 12,1 posisi
+ *     per wallet — teritori MM/grid-bot, bukan ritel); sampel produksi
+ *     (leaderboard-stratified) akan berbeda — itu fitur, bukan regresi.
+ *     Metode sampel dicatat di file data (field `method`) dan tampil
+ *     di legend.
+ *   - STOP-LOSS: TIDAK ADA lapisan stop-loss. Sampel 30 Nov 2026
+ *     menemukan 0 trigger order di 13.343 open order (179 wallet) —
+ *     dan file produksi pertama (leaderboard-stratified, 1.500 wallet)
+ *     juga mencatat stopLossOrders: 0 — stop-loss praktis tidak ada di
+ *     populasi ini — dan schema §6
+ *     merekomendasikan openOrders TIDAK di-fetch di siklus produksi
+ *     (~26 dtk/100 wallet untuk ~nol sinyal). Lapisan SL yang kosong
+ *     hanya jadi clutter + toggle mati yang membingungkan, jadi layer
+ *     ini sengaja TIDAK dibuat; legend mencatat "Stop-loss: 0 order
+ *     di sampel (tidak digambar)" saat data leverage live. Bila suatu
+ *     saat stopLossOrders > 0 di file data, keputusan ini perlu
+ *     ditinjau ulang (lihat laporan lane 3).
+ *   - Likuidasi TERVERIFIKASI (overlay): bila file data segar dan
+ *     memadai, band liquidationPx koin chart (distPct relatif thd
+ *     markPrices saat generate; file fixture lama memakai band $ absolut
+ *     — keduanya dibaca) digambar sebagai wajik kecil di tepi kanan
+ *     plot (maks 8 band terkuat) — BUKAN dicampur ke grid model, supaya
+ *     tidak double-counting. Sampel tipis (< ambang coverage) → mix
+ *     sampel tetap dipakai, tapi overlay liqPx TIDAK digambar.
  *   - Harga likuidasi long  = P * (1 - 1/L + mm), short = P * (1 + 1/L - mm),
  *     mm = maintenance margin 0,5%. Cross margin, tanpa biaya/funding.
  *   - Kenaikan OI saja yang dihitung; PENURUNAN OI (posisi tutup) diabaikan —
@@ -69,6 +115,25 @@
  *   Kesimpulan jujur: estimator BELUM TERBUKTI lebih baik dari level acak
  *   dalam memprediksi klaster likuidasi. Heatmap memvisualisasikan ESTIMASI
  *   $ at risk, BUKAN prediksi likuidasi.
+ *
+ * LANE 3 (30 Nov 2026, mix leverage terukur — lihat
+ * scripts/calibration/lane3-notes.md): mix sampel Hyperliquid PRODUKSI
+ * (file 13:29 UTC, leaderboard-stratified, 295 wallet / 1.380 posisi)
+ * vs mix asumsi, pada data beku YANG SAMA. Dua varian sampel:
+ *   global (median 10x): tape OKX 14/31 (45,2%, medErr $85) vs asumsi
+ *   14/34 (41,2%, medErr $76); proxy $30 jt 60/380 (15,8%) vs 65/353
+ *   (18,4%).
+ *   BTC byCoin (median 20x, 40x:34,9% — yang dipakai chart BTC):
+ *   tape 14/32 (43,8%, medErr $76); proxy $30 jt 74/380 (19,5%) vs
+ *   65/353 (18,4%).
+ *   Jumlah hit tape IDENTIK (14) di semua run — selisih hit-rate hanya
+ *   dari prediksi yang lebih sedikit, bukan hit tambahan; proxy memberi
+ *   sinyal campuran (BTC +1,1pp, global −2,6pp). Jadi: backtest TIDAK
+ *   menunjukkan perbaikan yang jelas — mix sampel diadopsi karena ia
+ *   PENGUKURAN (menggantikan asumsi yang terbukti salah), BUKAN karena
+ *   backtest membaik. Bar adopsi kalibrasi lama (+5pp DAN +3 hit) TIDAK
+ *   terpenuhi varian mana pun. n tape 30-34 terlalu kecil untuk klaim
+ *   apa pun; angka ini dicatat apa adanya.
  *
  * UMD: window.LiquidationHeatmap di browser, module.exports di Node
  * (inti murni — buildIntensityGrid/topClusters — dipakai backtest).
@@ -111,6 +176,239 @@
         return entry * (1 - 1 / lev + m);
     }
 
+    /* ============ DATA LEVERAGE TERUKUR (Hyperliquid, lane 3) ============ */
+    /* Schema file: scripts/hyperliquid-leverage-schema.md. File produksi
+     * data/hyperliquid-leverage.json ditulis Actions tiap 10 menit (lane 2);
+     * engine TIDAK PERNAH gagal total bila file itu hilang/basi — fallback
+     * ke LEVERAGE_MIX bawaan (lihat parseHlLeverageData + hlMixForCoin). */
+
+    // Tepi bawah bucket leverage sampel (schema §4, tetap antar run):
+    // bucket i = leverage di [edge[i], edge[i+1]); bucket terakhir "100+x".
+    var HL_BUCKET_EDGES = [1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100];
+    var HL_LEVERAGE_MAX_AGE_MS = 30 * 60 * 1000; // 30 menit (schema §7)
+    var HL_LEVERAGE_MIN_WALLETS = 100;           // schema §7 coverage
+    var HL_LEVERAGE_MIN_POSITIONS = 500;
+    var HL_LEVERAGE_URL = 'data/hyperliquid-leverage.json';
+
+    function hlEmptyResult(status, reason) {
+        return {
+            status: status, reason: reason || '',
+            generatedAtMs: null, ageMs: null, method: null,
+            sample: null, mix: null, mixByCoin: null, byCoinTotals: null,
+            markPrices: null, liqRaw: null, stopLoss: null,
+            coverage: {
+                minWalletsWithPositions: HL_LEVERAGE_MIN_WALLETS,
+                minPositions: HL_LEVERAGE_MIN_POSITIONS,
+                maxAgeSecs: HL_LEVERAGE_MAX_AGE_MS / 1000
+            }
+        };
+    }
+
+    /**
+     * Bucket sampel -> mix [{lev, w}] untuk buildIntensityGrid.
+     * lev: {buckets, cross[], isolated[]} (schema §4). cross+isolated
+     * digabung (satu posisi = satu hitungan, apa pun margin-nya).
+     * Representasi bucket = TEPI BAWAH-nya. Bukan titik tengah: leverage
+     * trader mengelompok di angka bulat — buktinya bucket 15-20x hampir
+     * kosong (8 posisi) di antara 10-15x (707) dan 20-25x (132) yang
+     * gemuk: massanya duduk di 10x dan 20x persis, bukan tersebar.
+     * Validasi silang pada fixture 30 Nov 2026 (n=2.171): representasi
+     * tepi-bawah menghasilkan median 5x dan mean 7,95 — sama dengan
+     * median 5x / mean 7,98 yang dilaporkan sampler; titik tengah
+     * geometrik memberi median 7,07x dan mean 9,79 (salah di keduanya).
+     * Return null bila input tidak bisa dipakai.
+     */
+    function leverageBucketsToMix(lev) {
+        if (!lev || !Array.isArray(lev.buckets) || !Array.isArray(lev.cross) ||
+            !Array.isArray(lev.isolated)) return null;
+        var n = lev.buckets.length;
+        if (lev.cross.length !== n || lev.isolated.length !== n) return null;
+        var total = 0, i;
+        for (i = 0; i < n; i++) total += num(lev.cross[i], 0) + num(lev.isolated[i], 0);
+        if (!(total > 0)) return null;
+        var mix = [];
+        for (i = 0; i < n; i++) {
+            var c = num(lev.cross[i], 0) + num(lev.isolated[i], 0);
+            if (!(c > 0)) continue;
+            var rep = (i < HL_BUCKET_EDGES.length) ? HL_BUCKET_EDGES[i] : 100;
+            mix.push({ lev: rep, w: c / total });
+        }
+        var s = 0;
+        for (i = 0; i < mix.length; i++) s += mix[i].w;
+        if (!(s > 0)) return null;
+        for (i = 0; i < mix.length; i++) mix[i].w /= s;
+        return mix;
+    }
+
+    /**
+     * Validasi + klasifikasi file data leverage (schema §7).
+     * doc: isi JSON data/hyperliquid-leverage.json (boleh null).
+     * nowMs: jam "sekarang" (Date.now() di browser; di-inject di tes).
+     * Return hlEmptyResult-shape dengan status:
+     *   'ok'    — segar + memadai: mix sampel + overlay liqPx dipakai.
+     *   'thin'  — segar tapi sampel tipis: mix sampel tetap dipakai
+     *             (pengukuran terbaik yang ada), overlay liqPx TIDAK.
+     *   'stale' — generatedAt > maxAgeSecs: fallback mix bawaan.
+     *   'invalid' — dokumen rusak / tanpa leverage / tanpa generatedAt
+     *             yang bisa dibaca: fallback mix bawaan (fail closed).
+     * `mix` selalu terisi bila leverage bisa di-parse (untuk diagnostik);
+     * pemanggil HARUS memilih lewat hlMixForCoin, bukan memakai mix mentah.
+     */
+    function parseHlLeverageData(doc, nowMs) {
+        var now = Number.isFinite(nowMs) ? nowMs : Date.now();
+        if (!doc || typeof doc !== 'object' || !doc.leverage ||
+            typeof doc.leverage !== 'object') {
+            return hlEmptyResult('invalid', 'dokumen tanpa leverage');
+        }
+        var mix = leverageBucketsToMix(doc.leverage);
+        if (!mix) return hlEmptyResult('invalid', 'bucket leverage tidak bisa di-parse');
+        var cov = (doc.coverage && typeof doc.coverage === 'object') ? doc.coverage : {};
+        var minW = num(cov.minWalletsWithPositions, HL_LEVERAGE_MIN_WALLETS);
+        var minP = num(cov.minPositions, HL_LEVERAGE_MIN_POSITIONS);
+        var maxAgeS = num(cov.maxAgeSecs, HL_LEVERAGE_MAX_AGE_MS / 1000);
+        if (!(minW > 0)) minW = HL_LEVERAGE_MIN_WALLETS;
+        if (!(minP > 0)) minP = HL_LEVERAGE_MIN_POSITIONS;
+        if (!(maxAgeS > 0)) maxAgeS = HL_LEVERAGE_MAX_AGE_MS / 1000;
+        var genMs = Date.parse(doc.generatedAt);
+        if (!Number.isFinite(genMs)) {
+            return hlEmptyResult('invalid', 'generatedAt tidak bisa dibaca');
+        }
+        var res = hlEmptyResult('ok', '');
+        res.generatedAtMs = genMs;
+        res.ageMs = Math.max(0, now - genMs);
+        res.method = (typeof doc.method === 'string') ? doc.method : null;
+        res.coverage = { minWalletsWithPositions: minW, minPositions: minP, maxAgeSecs: maxAgeS };
+        var smp = (doc.sample && typeof doc.sample === 'object') ? doc.sample : {};
+        res.sample = {
+            walletsWithPositions: num(smp.walletsWithPositions, 0),
+            positionsTotal: num(smp.positionsTotal, 0),
+            walletsOk: num(smp.walletsOk, 0),
+            median: num(smp.median, NaN),
+            mean: num(smp.mean, NaN),
+            crossSharePct: num(smp.crossSharePct, NaN)
+        };
+        // Pakai total dari leverage.total bila sample tidak menyebutkannya.
+        if (!(res.sample.positionsTotal > 0)) {
+            res.sample.positionsTotal = num(doc.leverage.total, 0);
+        }
+        res.mix = mix;
+        if (doc.leverage.byCoin && typeof doc.leverage.byCoin === 'object') {
+            res.mixByCoin = {};
+            res.byCoinTotals = {};
+            var coins = Object.keys(doc.leverage.byCoin);
+            for (var ci = 0; ci < coins.length; ci++) {
+                var bc = doc.leverage.byCoin[coins[ci]];
+                var bm = leverageBucketsToMix(bc);
+                if (bm) {
+                    res.mixByCoin[coins[ci]] = bm;
+                    res.byCoinTotals[coins[ci]] = num(bc.total, 0);
+                }
+            }
+        }
+        if (doc.markPrices && typeof doc.markPrices === 'object') res.markPrices = doc.markPrices;
+        if (doc.liquidationPx && typeof doc.liquidationPx === 'object') res.liqRaw = doc.liquidationPx;
+        if (doc.stopLoss && typeof doc.stopLoss === 'object') {
+            res.stopLoss = {
+                stopLossOrders: num(doc.stopLoss.stopLossOrders, 0),
+                triggerOrdersTotal: num(doc.stopLoss.triggerOrdersTotal, 0),
+                walletsWithTriggerOrders: num(doc.stopLoss.walletsWithTriggerOrders, 0)
+            };
+        }
+        if (res.ageMs > maxAgeS * 1000) {
+            res.status = 'stale';
+            res.reason = 'data basi (' + Math.round(res.ageMs / 60000) + ' mnt > ' +
+                Math.round(maxAgeS / 60) + ' mnt)';
+        } else if (res.sample.walletsWithPositions < minW ||
+            res.sample.positionsTotal < minP) {
+            res.status = 'thin';
+            res.reason = 'sampel tipis (' + res.sample.walletsWithPositions +
+                ' wallet / ' + res.sample.positionsTotal + ' posisi)';
+        }
+        return res;
+    }
+
+    /**
+     * Mix efektif untuk satu koin. Return {mix, source} dengan source
+     * 'sampled[:COIN]' | 'builtin'. byCoin dipakai hanya bila totalnya
+     * >= 50 posisi (ambang schema §4 untuk data per-koin yang bermakna —
+     * di bawah itu noise per-koin lebih besar daripada manfaatnya; bukti:
+     * subsampel mentah fixture hanya 25 posisi BTC tapi median 20x vs
+     * median global 5x — murni noise sampel kecil); kalau tidak, mix
+     * global sampel.
+     */
+    function hlMixForCoin(parsed, coin) {
+        if (parsed && (parsed.status === 'ok' || parsed.status === 'thin') && parsed.mix) {
+            var c = String(coin || '').toUpperCase();
+            if (parsed.mixByCoin && parsed.mixByCoin[c] &&
+                (parsed.byCoinTotals[c] || 0) >= 50) {
+                return { mix: parsed.mixByCoin[c], source: 'sampled:' + c };
+            }
+            return { mix: parsed.mix, source: 'sampled' };
+        }
+        return { mix: LEVERAGE_MIX, source: 'builtin' };
+    }
+
+    /**
+     * Band liquidationPx koin -> [{side, price, notionalUsd, count}]
+     * (harga ABSOLUT, siap digambar). Hanya bila parsed.status === 'ok'
+     * (sampel tipis / basi / invalid -> []), dan hanya bila koin itu
+     * punya long.count + short.count >= 20 (schema §5).
+     * Dua bentuk band dibaca:
+     *   produksi: distPctLo/distPctHi relatif thd markPrices[coin]
+     *     (band tengah = (lo+hi)/2; overflow lo=null -> hi-0,5pp,
+     *     hi=null -> lo+0,5pp — asumsi lebar 1pp yang sama);
+     *   fixture lama: lo/hi $ absolut -> harga tengah band.
+     * Band tanpa notional/count, atau yang harganya tidak terhingga,
+     * dibuang. Urutan: sesuai file (per sisi, long dulu).
+     */
+    function hlLiqBands(parsed, coin) {
+        if (!parsed || parsed.status !== 'ok' || !parsed.liqRaw) return [];
+        var c = String(coin || '').toUpperCase();
+        var entry = parsed.liqRaw[c];
+        if (!entry || typeof entry !== 'object') return [];
+        var totalCount = 0;
+        var sides = ['long', 'short'];
+        for (var s0 = 0; s0 < sides.length; s0++) {
+            var e0 = entry[sides[s0]];
+            if (e0) totalCount += num(e0.count, 0);
+        }
+        if (totalCount < 20) return [];
+        var mark = parsed.markPrices ? num(parsed.markPrices[c], NaN) : NaN;
+        var out = [];
+        for (var s = 0; s < sides.length; s++) {
+            var side = sides[s];
+            var e = entry[side];
+            if (!e || !Array.isArray(e.bands)) continue;
+            for (var b = 0; b < e.bands.length; b++) {
+                var band = e.bands[b] || {};
+                var notional = num(band.notionalUsd, 0);
+                var count = num(band.count, 0);
+                if (!(notional > 0) || !(count > 0)) continue;
+                var price = NaN;
+                if (band.distPctLo !== undefined || band.distPctHi !== undefined) {
+                    // Band relatif (produksi) — butuh mark saat generate.
+                    if (!Number.isFinite(mark) || !(mark > 0)) continue;
+                    var lo = band.distPctLo, hi = band.distPctHi;
+                    var center;
+                    if (lo != null && hi != null) center = (Number(lo) + Number(hi)) / 2;
+                    else if (lo == null && hi != null) center = Number(hi) - 0.5;
+                    else if (hi == null && lo != null) center = Number(lo) + 0.5;
+                    else continue;
+                    if (!Number.isFinite(center)) continue;
+                    price = mark * (1 + center / 100);
+                } else if (band.lo != null && band.hi != null) {
+                    // Band $ absolut (fixture lama).
+                    var alo = Number(band.lo), ahi = Number(band.hi);
+                    if (!Number.isFinite(alo) || !Number.isFinite(ahi) || !(ahi > alo)) continue;
+                    price = (alo + ahi) / 2;
+                } else continue;
+                if (!Number.isFinite(price) || !(price > 0)) continue;
+                out.push({ side: side, price: price, notionalUsd: notional, count: count });
+            }
+        }
+        return out;
+    }
+
     /**
      * Bangun grid intensitas dari candle 15m + OI + rasio long/short.
      *
@@ -127,10 +425,13 @@
      *          entri posisi lama (7 hari bila ada; default = candle jendela
      *          24 jam sendiri). Bobot = volume (base asset); vol kosong/0
      *          dihitung bobot 1.
+     * opts.leverageMix: [{lev, w}] mix leverage yang dipakai grid ini
+     *          (lane 3: mix sampel Hyperliquid bila file data segar;
+     *          default = LEVERAGE_MIX bawaan). Bobot harus berjumlah 1.
      *
      * Return: {times[], levelPrices[], longGrid, shortGrid (Float64Array,
      * flat [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
-     * lo, hi, levelHeight, buckets,
+     * lo, hi, levelHeight, buckets, leverageMix,
      * standing: null | {notional, longUsd, shortUsd, histCandles, histDays}}
      * totals SUDAH mencakup seed standing (bila ada); standing merinci
      * bagiannya supaya pemanggil bisa memisahkan stok vs arus dOI.
@@ -143,11 +444,17 @@
         var oi = Array.isArray(opts.oi) ? opts.oi : [];
         var ls = Array.isArray(opts.lsRatio) ? opts.lsRatio : [];
         var levels = opts.levels > 0 ? Math.floor(opts.levels) : PRICE_LEVELS;
+        // Mix leverage efektif grid ini (lane 3): sampel terukur bila
+        // pemanggil menyediakannya, else mix asumsi bawaan. Tanpa ini
+        // grid BIT-IDENTIK dengan perilaku lama (test-sweep mengunci itu).
+        var effMix = (Array.isArray(opts.leverageMix) && opts.leverageMix.length > 0)
+            ? opts.leverageMix : LEVERAGE_MIX;
 
         var out = {
             times: [], levelPrices: [], longGrid: null, shortGrid: null,
             maxIntensity: 0, totals: { longUsd: 0, shortUsd: 0 },
-            lo: 0, hi: 0, levelHeight: 0, buckets: 0, standing: null
+            lo: 0, hi: 0, levelHeight: 0, buckets: 0, standing: null,
+            leverageMix: effMix
         };
         if (candles.length < 2) return out;
 
@@ -202,8 +509,8 @@
             var longNotional = dOi * longPct;
             var shortNotional = dOi * (1 - longPct);
             totL += longNotional; totS += shortNotional;
-            for (var m = 0; m < LEVERAGE_MIX.length; m++) {
-                var lev = LEVERAGE_MIX[m].lev, w = LEVERAGE_MIX[m].w;
+            for (var m = 0; m < effMix.length; m++) {
+                var lev = effMix[m].lev, w = effMix[m].w;
                 var lpLong = liquidationPrice(entry, lev, 'long');
                 var lpShort = liquidationPrice(entry, lev, 'short');
                 var liL = Math.floor((lpLong - lo) / levelHeight);
@@ -258,8 +565,8 @@
                     stL += stLong; stS += stShort;
                     // Entry di level sl: harga entry = harga level itu.
                     var stEntry = levelPrices[sl];
-                    for (var sm = 0; sm < LEVERAGE_MIX.length; sm++) {
-                        var sLev = LEVERAGE_MIX[sm].lev, sW = LEVERAGE_MIX[sm].w;
+                    for (var sm = 0; sm < effMix.length; sm++) {
+                        var sLev = effMix[sm].lev, sW = effMix[sm].w;
                         var sLpL = liquidationPrice(stEntry, sLev, 'long');
                         var sLpS = liquidationPrice(stEntry, sLev, 'short');
                         var sLiL = Math.floor((sLpL - lo) / levelHeight);
@@ -445,7 +752,8 @@
             maxIntensity: 0, totals: gridObj ? gridObj.totals : { longUsd: 0, shortUsd: 0 },
             lo: gridObj ? gridObj.lo : 0, hi: gridObj ? gridObj.hi : 0,
             levelHeight: gridObj ? gridObj.levelHeight : 0,
-            buckets: gridObj ? gridObj.buckets : 0, swept: 0
+            buckets: gridObj ? gridObj.buckets : 0, swept: 0,
+            leverageMix: gridObj ? gridObj.leverageMix : null
         };
         if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
         if (!Array.isArray(path) || path.length === 0) {
@@ -1059,6 +1367,12 @@
                 venues: [],        // venue OI yang berkontribusi (refresh terakhir)
                 perVenueOi: null,  // {venue: {points, firstUsd, lastUsd}}
                 standing: null,    // {notional, longUsd, shortUsd, ...} seed standing OI
+                levData: null,     // hasil parseHlLeverageData (cache 5 mnt)
+                levFetchedAt: 0,   // ms terakhir fetch file leverage
+                levMix: null,      // mix efektif untuk pair saat ini
+                levMixSource: 'builtin', // 'sampled[:COIN]' | 'builtin'
+                levStatus: 'missing',    // ok | thin | stale | invalid | missing
+                verifiedLiq: [],   // [{side, price, notionalUsd, count}] band liqPx sampel
                 sweepPath: null,       // [{t, lo, hi}] rentang harga pasca-grid
                 sweptCount: 0,         // sel yang terhapus karena tersapu
                 renderThreshold: 0.85, // ambang tampil sel (log-normalisasi)
@@ -1295,6 +1609,31 @@
                 return null;
             }
 
+            /* ---------- data leverage terukur (Hyperliquid, lane 3) ---------- */
+
+            // Fetch data/hyperliquid-leverage.json (cache 5 menit — file
+            // berubah tiap 10 menit; refresh() jalan tiap 15 dtk, jadi
+            // tanpa cache ini akan men-download ~300 KB berkali-kali).
+            // Gagal total (404 / network) BUKAN error: status 'missing'
+            // -> mix asumsi bawaan, tanpa pesan error di UI (schema §7.1).
+            function fetchHlLeverage() {
+                var now = Date.now();
+                if (S.levData && (now - S.levFetchedAt) < 5 * 60 * 1000) {
+                    return Promise.resolve(S.levData);
+                }
+                return fetchJson(HL_LEVERAGE_URL, { cache: 'no-store' }).then(function (doc) {
+                    var parsed = parseHlLeverageData(doc, Date.now());
+                    S.levData = parsed;
+                    S.levFetchedAt = Date.now();
+                    return parsed;
+                }).catch(function () {
+                    var parsed = hlEmptyResult('missing', 'file tidak ada / gagal fetch');
+                    S.levData = parsed;
+                    S.levFetchedAt = Date.now();
+                    return parsed;
+                });
+            }
+
             function refresh() {
                 if (!S.visible) return Promise.resolve(false);
                 var session = S.session;
@@ -1312,7 +1651,8 @@
                     fetchOiHistory(pair, price > 0 ? price : NaN),
                     fetchLsRatio(pair).catch(function () { return { source: '—', rows: [] }; }),
                     fetchDepthBand(pair, price > 0 ? price : NaN).catch(function () { return null; }),
-                    fetchCandles7d(pair).catch(function () { return null; })
+                    fetchCandles7d(pair).catch(function () { return null; }),
+                    fetchHlLeverage()
                 ]).then(function (parts) {
                     if (session !== S.session) return false;
                     var candles = parts[0].rows;
@@ -1347,7 +1687,17 @@
                     if (hist7d && Array.isArray(hist7d.rows) && hist7d.rows.length >= 100) {
                         histCandles = hist7d.rows;
                     }
-                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls, standingOi: standingOi, historyCandles: histCandles });
+                    // Leverage terukur (lane 3): mix sampel Hyperliquid
+                    // bila file segar + memadai, else mix asumsi bawaan.
+                    // Overlay liqPx terverifikasi hanya bila status 'ok'.
+                    var lev = parts[5] || null;
+                    var levFor = hlMixForCoin(lev, S.base);
+                    S.levData = lev;
+                    S.levStatus = lev ? lev.status : 'missing';
+                    S.levMix = levFor.mix;
+                    S.levMixSource = levFor.source;
+                    S.verifiedLiq = hlLiqBands(lev, S.base);
+                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls, standingOi: standingOi, historyCandles: histCandles, leverageMix: S.levMix });
                     S.standing = grid.standing || null;
                     if (!grid || !grid.longGrid || grid.buckets < 10) {
                         throw new Error('GRID_TOO_SHORT');
@@ -1635,6 +1985,33 @@
                         ctx.strokeStyle = 'rgba(255,255,255,0.85)';
                         ctx.stroke();
                     }
+                    // Band likuidasi TERVERIFIKASI (sampel Hyperliquid, bukan
+                    // model): wajik kecil di tepi kanan plot pada harga band.
+                    // Maks 8 band terkuat; sengaja BUKAN garis harga supaya
+                    // tidak menutupi candle dan tidak dikira garis wallet HL.
+                    var vBands = Array.isArray(S.verifiedLiq)
+                        ? S.verifiedLiq.slice().sort(function (a, b) { return b.notionalUsd - a.notionalUsd; }).slice(0, 8)
+                        : [];
+                    for (var vb = 0; vb < vBands.length; vb++) {
+                        var v = vBands[vb];
+                        var vy = null;
+                        try { vy = cs.priceToCoordinate(v.price); } catch (e2) {}
+                        if (vy == null || vy < 0 || vy > plotH) continue;
+                        var vx = plotW - 10;
+                        ctx.beginPath();
+                        ctx.moveTo(vx, vy - 5);
+                        ctx.lineTo(vx + 5, vy);
+                        ctx.lineTo(vx, vy + 5);
+                        ctx.lineTo(vx - 5, vy);
+                        ctx.closePath();
+                        ctx.fillStyle = v.side === 'long'
+                            ? 'rgba(34,197,94,0.95)'
+                            : 'rgba(239,68,68,0.95)';
+                        ctx.fill();
+                        ctx.lineWidth = 1;
+                        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+                        ctx.stroke();
+                    }
                 }
                 positionOverlays(c, cs);
                 S.dirty = false;
@@ -1813,6 +2190,33 @@
                     // sel di bawah ambang memang tidak digambar, jadi
                     // label 0% akan salah.
                     var modelTip = 'Model 1 (satu-satunya model): estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti. Hanya klaster di atas ambang ' + thrPct + '% yang digambar. Split long/short: ' + (S.lsSource || '—') + '.';
+                    // Leverage (lane 3): sumbernya dilabeli JUJUR di legend.
+                    // Bila data sampel live, tooltip ikut menjelaskan skew-nya:
+                    // mix HL dipakai untuk semua venue karena OI diagregasi
+                    // dan porsi HL per venue tidak diketahui.
+                    var lev = S.levData;
+                    var levTxt = '';
+                    if (lev && (lev.status === 'ok' || lev.status === 'thin')) {
+                        var nW = lev.sample ? lev.sample.walletsWithPositions : 0;
+                        var nP = lev.sample ? lev.sample.positionsTotal : 0;
+                        var upd = lev.generatedAtMs ? formatClock(lev.generatedAtMs).slice(0, 5) : '—';
+                        var meth = lev.method === 'leaderboard-stratified' ? 'leaderboard'
+                            : (lev.method === 'recentTrades-discovery' ? 'recentTrades' : (lev.method || 'sampel'));
+                        levTxt = ' · Leverage: data Hyperliquid (' + meth + ', n=' + nW + ' wallet / ' + nP + ' posisi, ' + upd + ')';
+                        if (lev.status === 'thin') levTxt += ' — sampel tipis, klaster liqPx tidak dipakai';
+                        if (lev.stopLoss && lev.stopLoss.stopLossOrders === 0) {
+                            levTxt += ' · Stop-loss: 0 order di sampel (tidak digambar)';
+                        }
+                        var medTxt = (lev.sample && Number.isFinite(lev.sample.median)) ? ('median ' + lev.sample.median + 'x') : '';
+                        var meanTxt = (lev.sample && Number.isFinite(lev.sample.mean)) ? ('mean ' + lev.sample.mean + 'x') : '';
+                        modelTip += ' Leverage dari sampel Hyperliquid' +
+                            ((medTxt || meanTxt) ? ' (' + [medTxt, meanTxt].filter(Boolean).join(', ') + ')' : '') +
+                            '; dipakai untuk SEMUA venue karena OI diagregasi dan porsi HL per venue tidak diketahui — bila trader Binance/Bybit memakai leverage lebih tinggi/rendah, klaster bergeser. Wajik di tepi kanan = band likuidasi terverifikasi dari sampel (bukan model). Stop-loss: 0 order pemicu di sampel — lapisan SL tidak digambar.';
+                    } else if (lev && lev.status === 'stale') {
+                        levTxt = ' · Leverage: data Hyperliquid basi — pakai mix asumsi';
+                    } else {
+                        levTxt = ' · Leverage: mix asumsi (data Hyperliquid belum ada)';
+                    }
                     // Source line: HANYA venue yang benar-benar
                     // berkontribusi di refresh terakhir (S.venues), bukan
                     // daftar venue yang dicoba.
@@ -1826,7 +2230,7 @@
                     }
                     leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(modelTip) + '">Peta Panas Likuidasi <span class="liq-legend-model">Model 1</span> · estimasi</span>'
                         + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
-                        + '<span class="liq-legend-meta">Sumber OI: ' + escapeHtml(venueTxt) + standingTxt + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + '</span>';
+                        + '<span class="liq-legend-meta">Sumber OI: ' + escapeHtml(venueTxt) + standingTxt + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + escapeHtml(levTxt) + '</span>';
                     return;
                 }
                 leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
@@ -1892,6 +2296,9 @@
                 S.clusters = [];
                 S.hlLines = [];
                 S.hlLinesNear = [];
+                S.verifiedLiq = []; // band koin lama — diisi ulang refresh()
+                S.levMix = null;
+                S.levMixSource = 'builtin';
                 S.events = [];
                 S.depthBand = null;
                 S.lsSource = null;
@@ -1983,7 +2390,16 @@
                         lsSource: S.lsSource || null,
                         perVenueOi: S.perVenueOi || null,
                         standingOiUsd: (S.standing && S.standing.notional) || 0,
-                        standing: S.standing || null
+                        standing: S.standing || null,
+                        // Leverage terukur (lane 3): status file data, sumber
+                        // mix efektif, dan band liqPx terverifikasi (top 3).
+                        levStatus: S.levStatus || 'missing',
+                        levMixSource: S.levMixSource || 'builtin',
+                        levMix: (S.levMix || []).map(function (m) { return { lev: m.lev, w: m.w }; }),
+                        levSample: (S.levData && S.levData.sample) ? S.levData.sample : null,
+                        levMethod: (S.levData && S.levData.method) || null,
+                        levGeneratedAtMs: (S.levData && S.levData.generatedAtMs) || null,
+                        verifiedLiq: (S.verifiedLiq || []).slice().sort(function (a, b) { return b.notionalUsd - a.notionalUsd; }).slice(0, 3)
                     };
                 },
                 // exposed for tests
@@ -2011,6 +2427,17 @@
         aggregateLevels: aggregateLevels,
         topClusters: topClusters,
         clusterValueNear: clusterValueNear,
+        // Leverage terukur Hyperliquid (lane 3) — inti murni, dipakai
+        // backtest + tes Node (lihat scripts/test-leverage.mjs).
+        leverageBucketsToMix: leverageBucketsToMix,
+        parseHlLeverageData: parseHlLeverageData,
+        hlMixForCoin: hlMixForCoin,
+        hlLiqBands: hlLiqBands,
+        HL_BUCKET_EDGES: HL_BUCKET_EDGES,
+        HL_LEVERAGE_MAX_AGE_MS: HL_LEVERAGE_MAX_AGE_MS,
+        HL_LEVERAGE_MIN_WALLETS: HL_LEVERAGE_MIN_WALLETS,
+        HL_LEVERAGE_MIN_POSITIONS: HL_LEVERAGE_MIN_POSITIONS,
+        HL_LEVERAGE_URL: HL_LEVERAGE_URL,
         formatUsdShort: formatUsdShort,
         formatUsdCompact: formatUsdCompact,
         formatPriceShort: formatPriceShort,
