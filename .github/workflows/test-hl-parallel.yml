@@ -1,0 +1,42 @@
+# TEMPORARY rate-limit probe for full-census Hyperliquid sampling (1 Dec 2026).
+# Manual dispatch ONLY. 9 parallel shards x ~4,800 wallets each, same fetch
+# behaviour as the production sampler (conc 3, 20 s timeout, 1 retry).
+# Writes NO data files and commits NOTHING; each shard uploads a metrics
+# JSON artifact. DELETE this workflow + scripts/test-hl-parallel.mjs after
+# the test (Izka ordered: test first, decide production sharding later).
+
+name: test-hl-parallel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      HL_SHARD_INDEX: ${{ matrix.shard }}
+      HL_SHARD_COUNT: 9
+      HL_CONC: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Record egress IP
+        run: curl -s -m 10 https://ifconfig.me || true
+      - name: Probe shard ${{ matrix.shard }}
+        run: node scripts/test-hl-parallel.mjs
+      - name: Upload shard summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hl-parallel-shard-${{ matrix.shard }}
+          path: test-result-shard-*.json
+          retention-days: 1
