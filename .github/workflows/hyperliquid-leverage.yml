@@ -22,6 +22,10 @@
 # walletsOk >= 50% of expected coverage), and records the gap in
 # sample.shards.missing. A failed merge never touches the previous good
 # files (atomic writes + guard thresholds, same as before).
+# The commit step is last-writer-wins (reset to latest main, restore
+# the generated files, commit, push) — never rebase: each cycle's files
+# fully replace the previous cycle's, and a rebase can never auto-merge
+# two wholesale rewrites of the same files.
 # Workflow triggers only on schedule + manual dispatch, NOT on push, so
 # its own commits never trigger a new run (no loop).
 
@@ -99,13 +103,27 @@ jobs:
         run: |
           git config user.name CoderMisaki
           git config user.email izkalavender@gmail.com
+          # Last-writer-wins for these two GENERATED files: save them
+          # aside, reset to the latest main, restore them, commit, push.
+          # (The old `git pull --rebase` broke whenever another run
+          # committed the same files between this run's trigger-time
+          # checkout and its push — both commits rewrite the files
+          # wholesale, so rebase can never auto-merge them. Run
+          # 46525819090 failed exactly this way on 1 Dec 2026: an older
+          # run committed 499baa7a mid-run and the rebase conflicted.)
+          # Each cycle's files fully replace the previous cycle's, so
+          # overwriting is correct; the concurrency group serializes
+          # this workflow's runs, so two pushes cannot race each other.
+          cp data/hyperliquid-leverage.json /tmp/hl-lev.json
+          cp data/hyperliquid-positions.json /tmp/hl-pos.json
+          git fetch origin main
+          git checkout -B main origin/main
+          cp /tmp/hl-lev.json data/hyperliquid-leverage.json
+          cp /tmp/hl-pos.json data/hyperliquid-positions.json
           git add data/hyperliquid-leverage.json data/hyperliquid-positions.json
           git diff --cached --quiet && exit 0
           git commit -m "hyperliquid-leverage: auto"
-          # snapshot.yml auto-commits data/ every 10 min too; rebase onto
-          # latest main first so this push never clobbers it.
-          git pull --rebase origin main || true
-          git push || (git pull --rebase origin main && git push)
+          git push origin main
       - name: Job summary
         run: |
           node -e "const fs=require('fs'); const j=JSON.parse(fs.readFileSync('./data/hyperliquid-positions.json','utf8')); const s=j.sample; const sh=s.shards||{}; const pct=(100*s.rateLimitEvents/Math.max(s.sampledWallets,1)).toFixed(2); const lines=['## Hyperliquid census '+j.generatedAt,'','- Wallets: '+s.sampledWallets+' attempted, '+s.walletsOk+' ok, '+s.walletsWithPositions+' with positions','- Positions: '+s.positionsTotal+' ('+s.positionsWithLiqPx+' with liqPx), notional $'+(s.totalNotionalUsd/1e6).toFixed(1)+'M','- Shards: '+(sh.present??'?')+'/'+(sh.total??'?')+' present, missing: '+((sh.missing||[]).join(',')||'none'),'- 429 events: '+s.rateLimitEvents+' ('+pct+'% of wallets attempted), errors: '+s.errors,'- History entries: '+j.history.length]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n')+'\n');"
