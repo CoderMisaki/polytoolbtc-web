@@ -21,6 +21,12 @@
  *     penyederhanaan yang diketahui: klaster lama tidak "dihapus" saat
  *     posisinya sudah tutup. Intensitas = model output, BUKAN jumlah dolar
  *     likuidasi yang pasti terjadi (sama seperti peringatan Coinglass).
+ *   - RENDER: hanya sel band atas yang digambar (ambang adaptif, mulai 85%
+ *     intensitas log — sel kecil di bawah ambang dibuang supaya heatmap
+ *     terbaca sebagai beberapa blok tebal, bukan confetti).
+ *   - SWEEP EXPIRY: sel yang levelnya sudah dilewati harga setelah terbentuk
+ *     dianggap sudah terlikuidasi dan dihapus dari grid (sweepGrid);
+ *     callout klaster maks dihitung ulang dari sel yang tersisa.
  *   - Angka turunan SELALU dilabeli "estimasi" di UI; yang dilabeli data asli
  *     hanya: harga likuidasi wallet Hyperliquid (liquidationPx) dan event
  *     likuidasi nyata dari stream forceOrder.
@@ -210,20 +216,116 @@
         var levels = gridObj.levelPrices.length;
         var aggL = aggregateLevels(gridObj.longGrid, levels);
         var aggS = aggregateLevels(gridObj.shortGrid, levels);
-        function topN(agg, wantBelow) {
+        // Bucket tempat intensitas level itu paling besar — dipakai menjangkar
+        // pill callout secara horizontal (di kolom waktu klasternya).
+        function peakTime(grid, level) {
+            var best = -1, bestV = 0;
+            var buckets = Math.floor(grid.length / levels);
+            for (var b = 0; b < buckets; b++) {
+                var v = grid[b * levels + level];
+                if (v > bestV) { bestV = v; best = b; }
+            }
+            if (best < 0 || !gridObj.times) return null;
+            return gridObj.times[best];
+        }
+        function topN(agg, grid, wantBelow) {
             var best = [];
             for (var l = 0; l < levels; l++) {
                 var p = gridObj.levelPrices[l];
                 if (wantBelow ? p >= currentPrice : p <= currentPrice) continue;
-                best.push({ level: l, price: p, value: agg[l] });
+                best.push({ level: l, price: p, value: agg[l], time: peakTime(grid, l) });
             }
             best.sort(function (a, b) { return b.value - a.value; });
             return best.slice(0, count);
         }
-        var longs = topN(aggL, true);
-        var shorts = topN(aggS, false);
-        for (var i = 0; i < longs.length; i++) out.push({ side: 'long', price: longs[i].price, value: longs[i].value, level: longs[i].level });
-        for (var j = 0; j < shorts.length; j++) out.push({ side: 'short', price: shorts[j].price, value: shorts[j].value, level: shorts[j].level });
+        var longs = topN(aggL, gridObj.longGrid, true);
+        var shorts = topN(aggS, gridObj.shortGrid, false);
+        for (var i = 0; i < longs.length; i++) out.push({ side: 'long', price: longs[i].price, value: longs[i].value, level: longs[i].level, time: longs[i].time });
+        for (var j = 0; j < shorts.length; j++) out.push({ side: 'short', price: shorts[j].price, value: shorts[j].value, level: shorts[j].level, time: shorts[j].time });
+        return out;
+    }
+
+    /**
+     * Sapuan klaster (sweep expiry): sel yang levelnya sudah dilewati harga
+     * setelah terbentuk dianggap sudah terlikuidasi dan dihapus dari grid.
+     *
+     * gridObj: hasil buildIntensityGrid (tidak diubah — return salinan).
+     * path: [{t (detik), lo, hi}] ascending — rentang harga yang dilewati
+     * SETELAH grid terbentuk (close candle: lo=low, hi=high; mark terakhir:
+     * lo=hi=mark). Satu sel (bucket b, level l) terbentuk di times[b];
+     * ia tersapu bila:
+     *   long  (level di bawah harga entry): min lo setelah times[b] <= level
+     *   short (level di atas harga entry): max hi setelah times[b] >= level
+     * Return: salinan gridObj dengan sel tersapu di-nol-kan, maxIntensity
+     * dihitung ulang atas sel yang tersisa, dan swept = jumlah sel dihapus.
+     */
+    function sweepGrid(gridObj, path) {
+        var out = {
+            times: gridObj ? gridObj.times : [],
+            levelPrices: gridObj ? gridObj.levelPrices : [],
+            longGrid: null, shortGrid: null,
+            maxIntensity: 0, totals: gridObj ? gridObj.totals : { longUsd: 0, shortUsd: 0 },
+            lo: gridObj ? gridObj.lo : 0, hi: gridObj ? gridObj.hi : 0,
+            levelHeight: gridObj ? gridObj.levelHeight : 0,
+            buckets: gridObj ? gridObj.buckets : 0, swept: 0
+        };
+        if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
+        if (!Array.isArray(path) || path.length === 0) {
+            out.longGrid = gridObj.longGrid.slice();
+            out.shortGrid = gridObj.shortGrid.slice();
+            out.maxIntensity = gridObj.maxIntensity;
+            return out;
+        }
+        var levels = gridObj.levelPrices.length;
+        var buckets = gridObj.buckets;
+        // Urutkan path berdasarkan waktu; suffix min(lo) / max(hi).
+        var p = path.slice().sort(function (a, b) { return num(a.t) - num(b.t); });
+        var n = p.length;
+        var sufMin = new Float64Array(n + 1), sufMax = new Float64Array(n + 1);
+        sufMin[n] = Infinity; sufMax[n] = -Infinity;
+        for (var i = n - 1; i >= 0; i--) {
+            var loI = num(p[i].lo, num(p[i].price, NaN));
+            var hiI = num(p[i].hi, num(p[i].price, NaN));
+            sufMin[i] = Math.min(loI, sufMin[i + 1]);
+            sufMax[i] = Math.max(hiI, sufMax[i + 1]);
+        }
+        function firstAfter(t) {
+            var a = 0, b = n - 1, ans = n;
+            while (a <= b) {
+                var m = (a + b) >> 1;
+                if (num(p[m].t) > t) { ans = m; b = m - 1; }
+                else a = m + 1;
+            }
+            return ans;
+        }
+        var newLong = gridObj.longGrid.slice();
+        var newShort = gridObj.shortGrid.slice();
+        var swept = 0, newMax = 0;
+        for (var bIdx = 0; bIdx < buckets; bIdx++) {
+            var idx = firstAfter(gridObj.times[bIdx]);
+            if (idx >= n) continue; // belum ada harga setelah sel terbentuk
+            var mn = sufMin[idx], mx = sufMax[idx];
+            for (var l = 0; l < levels; l++) {
+                var price = gridObj.levelPrices[l];
+                var li = bIdx * levels + l;
+                if (newLong[li] > 0 && Number.isFinite(mn) && mn <= price) {
+                    newLong[li] = 0;
+                    swept++;
+                }
+                if (newShort[li] > 0 && Number.isFinite(mx) && mx >= price) {
+                    newShort[li] = 0;
+                    swept++;
+                }
+            }
+        }
+        for (var k = 0; k < newLong.length; k++) {
+            if (newLong[k] > newMax) newMax = newLong[k];
+            if (newShort[k] > newMax) newMax = newShort[k];
+        }
+        out.longGrid = newLong;
+        out.shortGrid = newShort;
+        out.maxIntensity = newMax;
+        out.swept = swept;
         return out;
     }
 
@@ -574,6 +676,10 @@
                 events: [],
                 depthBand: null,
                 source: null,
+                sweepPath: null,       // [{t, lo, hi}] rentang harga pasca-grid
+                sweptCount: 0,         // sel yang terhapus karena tersapu
+                renderThreshold: 0.85, // ambang tampil sel (log-normalisasi)
+                renderThresholdUsd: 0, // nilai dolar pada ambang tampil
                 status: 'idle', // idle | loading | ok | error
                 errorMsg: '',
                 updatedAt: 0,
@@ -672,7 +778,11 @@
                     btn.type = 'button';
                     btn.id = 'liq-toggle';
                     btn.setAttribute('aria-pressed', S.visible ? 'true' : 'false');
+                    btn.setAttribute('aria-label', 'Peta Panas Likuidasi (estimasi) — nyalakan/matikan');
                     btn.setAttribute('title', 'Peta Panas Likuidasi — estimasi dari OI publik (bukan data Coinglass)');
+                    // Ikon saja, tanpa teks: pill "Heatmap Aktif" menutupi
+                    // chart dan tidak berguna (status terlihat dari legend).
+                    btn.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="10" width="4" height="8" rx="1" fill="#4c1d95"/><rect x="8" y="6" width="4" height="12" rx="1" fill="#22d3ee"/><rect x="14" y="2" width="4" height="16" rx="1" fill="#facc15"/></svg>';
                     btn.addEventListener('click', function () { setVisible(!S.visible); });
                     S.toggleEl = btn;
                     main.appendChild(btn);
@@ -714,9 +824,8 @@
             function syncToggleUi() {
                 if (!S.toggleEl) return;
                 S.toggleEl.setAttribute('aria-pressed', S.visible ? 'true' : 'false');
-                // Teks di-set ulang tiap sync supaya status selalu benar.
-                var dot = S.visible ? '●' : '○';
-                S.toggleEl.textContent = dot + ' Heatmap ' + (S.visible ? 'Aktif' : 'Mati');
+                // Tanpa teks: tombol hanya ikon; status dibaca dari
+                // aria-pressed + gaya is-off, dan dari legend di bawah chart.
                 S.toggleEl.classList.toggle('is-off', !S.visible);
                 if (S.canvas) S.canvas.style.display = S.visible ? '' : 'none';
                 if (S.pillShortEl) S.pillShortEl.classList.toggle('is-hidden', !S.visible);
@@ -831,10 +940,19 @@
                     if (!grid || !grid.longGrid || grid.buckets < 10) {
                         throw new Error('GRID_TOO_SHORT');
                     }
-                    S.grid = grid;
                     var px = currentPrice();
                     if (!(px > 0) && candles.length > 0) px = candles[candles.length - 1].close;
-                    S.clusters = topClusters(grid, px, 1);
+                    // Sweep expiry: buang sel yang levelnya sudah dilewati
+                    // harga setelah terbentuk (likuidasinya sudah diambil);
+                    // callout maks dihitung ulang dari sel yang tersisa.
+                    var path = candles.map(function (c) {
+                        return { t: c.time, lo: c.low, hi: c.high };
+                    });
+                    if (px > 0) path.push({ t: Math.floor(Date.now() / 1000), lo: px, hi: px });
+                    S.sweepPath = path;
+                    S.grid = sweepGrid(grid, path);
+                    S.sweptCount = S.grid.swept || 0;
+                    S.clusters = topClusters(S.grid, px, 1);
                     S.status = 'ok';
                     S.updatedAt = Date.now();
                     updateClusterLines(px);
@@ -1017,6 +1135,36 @@
                     var levels = grid.levelPrices.length;
                     var maxV = grid.maxIntensity;
                     var logMax = Math.log10(1 + maxV);
+                    // Ambang tampil adaptif: hanya band atas yang digambar
+                    // (sel kecil di bawah ambang dibuang — bukan confetti).
+                    // Mulai 0.85; bila yang lolos < 4 sel, turunkan sampai
+                    // 4 sel terkuat tampil supaya heatmap tidak kosong.
+                    var thr = 0.85, thrCount = 0;
+                    var nrmList = [];
+                    if (logMax > 0) {
+                        for (var bi = 0; bi < grid.buckets; bi++) {
+                            for (var li = 0; li < levels; li++) {
+                                var vv = grid.longGrid[bi * levels + li] + grid.shortGrid[bi * levels + li];
+                                if (vv > 0) nrmList.push(Math.log10(1 + vv) / logMax);
+                            }
+                        }
+                    }
+                    nrmList.sort(function (a, b) { return b - a; });
+                    for (var ti = 0; ti < nrmList.length; ti++) {
+                        if (nrmList[ti] >= 0.85) thrCount++;
+                    }
+                    if (thrCount < 4 && nrmList.length > 0) {
+                        thr = nrmList[Math.min(3, nrmList.length - 1)];
+                    }
+                    S.renderThreshold = thr;
+                    S.renderThresholdUsd = Math.pow(10, thr * logMax) - 1;
+                    // Legend menampilkan ambang ini; perbarui sekali saat
+                    // nilainya berubah (legend di-render sebelum draw pertama,
+                    // jadi tanpa ini label min sempat menunjukkan $0).
+                    if (S.legendThresholdShown !== S.renderThresholdUsd) {
+                        S.legendThresholdShown = S.renderThresholdUsd;
+                        try { renderLegend(); } catch (e) { /* non-fatal */ }
+                    }
                     var barSpacing = 8;
                     try { barSpacing = c.timeScale().options().barSpacing || 8; } catch (e) {}
                     for (var b = 0; b < grid.buckets; b++) {
@@ -1036,18 +1184,22 @@
                             var v = grid.longGrid[b * levels + l] + grid.shortGrid[b * levels + l];
                             if (!(v > 0) || !(logMax > 0)) continue;
                             var nrm = Math.log10(1 + v) / logMax;
-                            if (nrm < 0.03) continue;
+                            if (nrm < thr) continue; // sel kecil dibuang
                             var pLo = grid.levelPrices[l] - grid.levelHeight / 2;
                             var pHi = grid.levelPrices[l] + grid.levelHeight / 2;
                             var y0 = null, y1 = null;
                             try { y0 = cs.priceToCoordinate(pHi); y1 = cs.priceToCoordinate(pLo); } catch (e) {}
                             if (y0 == null || y1 == null) continue;
-                            var yTop = Math.min(y0, y1);
-                            var yH = Math.abs(y1 - y0);
-                            if (yH < 1) yH = 1;
-                            if (yTop + yH < 0 || yTop > plotH) continue;
-                            ctx.fillStyle = intensityColor(nrm, 0.8);
-                            ctx.fillRect(cx0, yTop, cw + 0.5, yH + 0.5);
+                            // Blok tebal: ukuran minimum + overlap 0,5px
+                            // supaya sel bersebelahan menyatu jadi satu blok.
+                            var yC = (y0 + y1) / 2;
+                            var drawH = Math.max(Math.abs(y1 - y0) + 0.5, 8);
+                            var yTop = yC - drawH / 2;
+                            var xC = cx0 + (cw + 0.5) / 2;
+                            var drawW = Math.max(cw + 0.5, 6);
+                            if (yTop + drawH < 0 || yTop > plotH) continue;
+                            ctx.fillStyle = intensityColor(nrm, 0.85);
+                            ctx.fillRect(xC - drawW / 2, yTop, drawW, drawH);
                         }
                     }
                     // Event likuidasi nyata (forceOrder): titik di harga kejadian.
@@ -1076,6 +1228,12 @@
                 S.dirty = false;
             }
 
+            function rectsOverlap(a, b, gap) {
+                var g = gap || 0;
+                return a.left < b.right + g && b.left < a.right + g &&
+                    a.top < b.bottom + g && b.top < a.bottom + g;
+            }
+
             function positionOverlays(c, cs) {
                 if (!c || !cs) {
                     if (S.pillShortEl) S.pillShortEl.classList.add('is-hidden');
@@ -1083,9 +1241,14 @@
                     if (S.chipsEl) S.chipsEl.innerHTML = '';
                     return;
                 }
-                var plotW = 0;
+                var plotW = 0, plotH = 0;
                 try { plotW = c.timeScale().width(); } catch (e) {}
-                // Pills klaster maks (kanan, di dalam area plot).
+                try {
+                    var mh = el('main-chart') ? el('main-chart').clientHeight : 0;
+                    plotH = mh - c.timeScale().height();
+                } catch (e) {}
+                // Pills klaster maks — masing-masing dijangkar ke level +
+                // kolom waktu klasternya sendiri (bukan ditumpuk di kanan).
                 var shortCl = null, longCl = null;
                 if (Array.isArray(S.clusters)) {
                     for (var i = 0; i < S.clusters.length; i++) {
@@ -1093,23 +1256,37 @@
                         if (S.clusters[i].side === 'long') longCl = S.clusters[i];
                     }
                 }
-                var shortTop = placePill(S.pillShortEl, shortCl, 'Maks. Likuidasi Short', c, cs, plotW);
-                var longTop = placePill(S.pillLongEl, longCl, 'Likuidasi Long Maks.', c, cs, plotW);
-                var pillTops = [];
-                if (shortTop != null && longTop != null && Math.abs(longTop - shortTop) < 26) {
-                    // Kedua pill menumpuk (klaster short yang terdorong clamp
-                    // toggle bisa jatuh tepat di atas pill long) — dorong
-                    // yang bawah ke bawah; garis harga tetap menandai level.
-                    if (longTop >= shortTop) {
-                        longTop = shortTop + 26;
-                        S.pillLongEl.style.top = longTop + 'px';
+                var shortRect = placePill(S.pillShortEl, shortCl, 'Short maks', c, cs, plotW, plotH);
+                var longRect = placePill(S.pillLongEl, longCl, 'Long maks', c, cs, plotW, plotH);
+                // Anti-tabrakan pill-pill (kotak nyata yang diukur, bukan
+                // tebakan top): dorong yang bawah ke bawah; bila mentok,
+                // dorong yang atas ke atas; terakhir geser yang bawah ke kiri.
+                if (shortRect && longRect && rectsOverlap(shortRect, longRect, 6)) {
+                    var upper = shortRect.top <= longRect.top ? shortRect : longRect;
+                    var lower = upper === shortRect ? longRect : shortRect;
+                    var upperEl = upper === shortRect ? S.pillShortEl : S.pillLongEl;
+                    var lowerEl = lower === shortRect ? S.pillShortEl : S.pillLongEl;
+                    var down = (upper.bottom + 6) - lower.top;
+                    if (lower.bottom + down <= plotH - 4) {
+                        lower.top += down; lower.bottom += down;
+                        lowerEl.style.top = lower.top + 'px';
                     } else {
-                        shortTop = longTop + 26;
-                        S.pillShortEl.style.top = shortTop + 'px';
+                        var up = (lower.top - 6) - upper.bottom; // negatif
+                        if (upper.top + up >= 4) {
+                            upper.top += up; upper.bottom += up;
+                            upperEl.style.top = upper.top + 'px';
+                        } else {
+                            var shift = (upper.right + 6) - lower.left;
+                            if (lower.left - shift >= 4) {
+                                lower.left -= shift; lower.right -= shift;
+                                lowerEl.style.left = lower.left + 'px';
+                            }
+                        }
                     }
                 }
-                if (shortTop != null) pillTops.push(shortTop);
-                if (longTop != null) pillTops.push(longTop);
+                var pillRects = [];
+                if (shortRect) pillRects.push(shortRect);
+                if (longRect) pillRects.push(longRect);
                 // Chips garis likuidasi wallet bandar (data asli).
                 if (S.chipsEl) {
                     var html = '';
@@ -1127,11 +1304,13 @@
                             if (S.toggleEl) minChipY = S.toggleEl.offsetTop + S.toggleEl.offsetHeight + 18;
                         } catch (e) {}
                         if (y < minChipY) y = minChipY;
-                        // Hindari tabrakan dengan pill klaster (pill di kanan
-                        // memanjang ke kiri; di layar sempit bisa mencapai
-                        // kolom chip) — dorong chip ke bawah pill.
-                        for (var m = 0; m < pillTops.length; m++) {
-                            if (Math.abs(y - pillTops[m]) < 24) y = pillTops[m] + 26;
+                        // Hindari pill klaster yang menjangkau kolom chip
+                        // (kiri): dorong chip ke bawah pill yang ditabrak.
+                        for (var m = 0; m < pillRects.length; m++) {
+                            var pr = pillRects[m];
+                            if (pr.left < 130 && y >= pr.top - 12 && y <= pr.bottom + 12) {
+                                y = pr.bottom + 14;
+                            }
                         }
                         // Hindari tabrakan antar chip (jarak min 22px, dorong ke bawah).
                         for (var k = 0; k < placed.length; k++) {
@@ -1145,7 +1324,7 @@
                 }
             }
 
-            function placePill(pillEl, cl, label, c, cs, plotW) {
+            function placePill(pillEl, cl, label, c, cs, plotW, plotH) {
                 if (!pillEl) return null;
                 if (!S.visible || !cl || !(cl.value > 0)) { pillEl.classList.add('is-hidden'); return null; }
                 var y = null;
@@ -1153,17 +1332,27 @@
                 if (y == null) { pillEl.classList.add('is-hidden'); return null; }
                 pillEl.classList.remove('is-hidden');
                 pillEl.textContent = label + ' ' + formatUsdCompact(cl.value) + ' (estimasi)';
-                // Toggle menempati kiri atas — pill yang harganya di puncak
-                // chart didorong ke bawah supaya tidak menutupinya. Garis
-                // harga putus-putus tetap menandai level sebenarnya.
-                var minTop = 60;
-                try {
-                    if (S.toggleEl) minTop = S.toggleEl.offsetTop + S.toggleEl.offsetHeight + 8;
-                } catch (e) {}
-                var top = Math.max(minTop, Math.round(y - 11));
+                // Jangkar: horizontal = kolom waktu tempat klaster itu
+                // paling kuat; vertikal = level harganya. Ukuran diukur
+                // nyata (offsetWidth/Height) supaya tabrakan bisa dihitung.
+                var w = pillEl.offsetWidth || 0;
+                var h = pillEl.offsetHeight || 0;
+                var x = null;
+                if (cl.time != null) {
+                    try { x = c.timeScale().timeToCoordinate(cl.time); } catch (e) {}
+                }
+                if (x == null) x = plotW - w / 2 - 4;
+                var left = Math.round(x - w / 2);
+                var top = Math.round(y - h / 2);
+                left = Math.max(4, Math.min(left, Math.max(4, plotW - w - 4)));
+                top = Math.max(4, Math.min(top, Math.max(4, plotH - h - 4)));
+                // Jangan menutupi toggle ikon (kiri atas 8,8,44x44).
+                if (left < 60 && top < 60) top = 60;
+                pillEl.style.left = left + 'px';
                 pillEl.style.top = top + 'px';
-                pillEl.style.right = Math.max(8, (pillEl.parentNode ? pillEl.parentNode.clientWidth - plotW : 8)) + 'px';
-                return top;
+                pillEl.style.right = '';
+                return { left: left, top: top, width: w, height: h,
+                    right: left + w, bottom: top + h };
             }
 
             function escapeHtml(s) {
@@ -1200,8 +1389,10 @@
                         depthTxt = ' <span class="liq-legend-sep">·</span> Order book ±2%: bid ' + formatUsdCompact(S.depthBand.bidUsd)
                             + ' / ask ' + formatUsdCompact(S.depthBand.askUsd);
                     }
-                    leg.innerHTML = '<span class="liq-legend-title" title="Estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti.">Peta Panas Likuidasi · estimasi</span>'
-                        + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ 0% · 0.00</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
+                    var thrPct = Math.round((S.renderThreshold || 0.85) * 100);
+                    var thrUsd = formatUsdCompact(S.renderThresholdUsd || 0);
+                    leg.innerHTML = '<span class="liq-legend-title" title="Estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti. Hanya klaster di atas ambang yang digambar.">Peta Panas Likuidasi · estimasi</span>'
+                        + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
                         + '<span class="liq-legend-meta">' + escapeHtml(S.source || '') + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + '</span>';
                     return;
                 }
@@ -1220,6 +1411,33 @@
                         S.lastCandleKey = key;
                         S.lastCandleClose = last.close;
                         markDirty();
+                    }
+                }
+                // Sweep expiry live: harga berjalan bisa menyapu klaster
+                // di antara dua refresh (15 dtk) — buang yang tersapu,
+                // hitung ulang callout, dan perbarui stempel waktu.
+                if (S.grid && Array.isArray(S.sweepPath) && S.sweepPath.length > 0) {
+                    var pxNow = currentPrice();
+                    if (pxNow > 0) {
+                        var nowSec = Math.floor(Date.now() / 1000);
+                        var lastPath = S.sweepPath[S.sweepPath.length - 1];
+                        if (lastPath && lastPath.t >= nowSec - 2) {
+                            lastPath.lo = Math.min(lastPath.lo, pxNow);
+                            lastPath.hi = Math.max(lastPath.hi, pxNow);
+                        } else {
+                            S.sweepPath.push({ t: nowSec, lo: pxNow, hi: pxNow });
+                        }
+                        if (S.sweepPath.length > 400) S.sweepPath.splice(0, S.sweepPath.length - 400);
+                        var res = sweepGrid(S.grid, S.sweepPath);
+                        if (res.swept > 0) {
+                            S.grid = res;
+                            S.sweptCount = (S.sweptCount || 0) + res.swept;
+                            S.clusters = topClusters(S.grid, pxNow, 1);
+                            S.updatedAt = Date.now();
+                            updateClusterLines(pxNow);
+                            renderLegend();
+                            markDirty();
+                        }
                     }
                 }
                 // Prune event lama.
@@ -1314,7 +1532,9 @@
                         visible: S.visible, pair: S.pair, status: S.status,
                         source: S.source, updatedAt: S.updatedAt,
                         clusters: S.clusters, hlCount: S.hlLines.length,
-                        events: S.events.length
+                        events: S.events.length,
+                        sweptCount: S.sweptCount || 0,
+                        renderThreshold: S.renderThreshold
                     };
                 },
                 // exposed for tests
@@ -1330,6 +1550,7 @@
         PRICE_LEVELS: PRICE_LEVELS,
         liquidationPrice: liquidationPrice,
         buildIntensityGrid: buildIntensityGrid,
+        sweepGrid: sweepGrid,
         aggregateLevels: aggregateLevels,
         topClusters: topClusters,
         clusterValueNear: clusterValueNear,
