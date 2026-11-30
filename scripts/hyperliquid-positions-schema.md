@@ -252,12 +252,12 @@ Differences from the old 5,000-wallet sample, specific to this file:
 
 - `method` is `"leaderboard-census"`.
 - `sample.sampledWallets` is the census attempted total (~43k);
-  `sample.positionsTotal` is now ~35–40k positions per cycle (was ~4.6k),
-  `positionsWithLiqPx` ~60–65% of those. **File size grows with the
+  `sample.positionsTotal` is now ~27k positions per cycle (was ~4.6k),
+  `positionsWithLiqPx` ~66% of those. **File size grows with the
   census and the 300 KB target in §1/§4 no longer holds: measured
-  1 Dec 2026, the 5k-sample file is 110 KB for 1,238 emitted entries
-  (2,700 with-liq positions, identical-liqPx merge on); at ~8.6x
-  census scale that extrapolates to ~10.5k entries ≈ 950 KB–1.1 MB.**
+  1 Dec 2026, the first census file is 706 KB for 8,412 emitted entries
+  (18,040 with-liq positions, identical-liqPx merge on; the 5k-sample
+  file was 110 KB / 1,238 entries).**
   This is accepted, not silently worked around: the §4 lever order
   forbids subsampling positions within a coin, and the merge rule
   (identical liqPx only) is unchanged. The engine fetches this file on
