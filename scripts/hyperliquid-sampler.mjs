@@ -53,6 +53,31 @@
  * Env overrides: HL_CAP, HL_CONC, HL_OUT, HL_POSITIONS_OUT,
  *   HL_SL_PROBE_CAP, HL_METHOD, HL_TIMEOUT_MS, HL_FALLBACK_SECS.
  *   HL_POSITIONS_OUT="" (empty) disables the positions file.
+ *
+ * CENSUS MODE (1 Dec 2026, 9 shards — see hyperliquid-leverage.yml):
+ *   Shard job:  node scripts/hyperliquid-sampler.mjs --shard N --shards 9
+ *                  --fragment-out fragments/shard-N.json [--shard-cap 100]
+ *     Downloads the leaderboard, takes every eligible wallet with
+ *     index % 9 === N (round-robin, tiers balanced), fetches
+ *     clearinghouseState exactly like the single-job mode, and writes a
+ *     shard FRAGMENT (raw positions of wallets with positions + counters)
+ *     — NO aggregation, NO data/*.json writes. --shard-cap limits the
+ *     shard's wallet list (local testing only; production leaves it 0).
+ *     The shard job staggers its start (workflow sleeps N*20 s) and the
+ *     fetch retries a 429 a SECOND time (5 s backoff) — rate-limit test
+ *     1 Dec 2026 (run 46519475860): 42,898 wallets, 99.91% ok, 166x 429
+ *     (0.39%), 38 wallets lost (0.09%), no hard limit.
+ *   Merge job:  node scripts/hyperliquid-sampler.mjs --from-fragments fragments
+ *     Reconstructs the full wallet set from the fragments and runs the
+ *     SAME aggregation / probe / build / atomic-write path as the
+ *     single-job mode (one code path — no duplicated aggregation).
+ *     method becomes "leaderboard-census"; sample.shards records
+ *     per-shard coverage (present/missing/rateLimitEvents). Requires
+ *     >= HL_MIN_SHARDS (default 5) fragments and walletsOk >=
+ *     HL_MIN_OK_PCT (default 50)% of the expected coverage, else it
+ *     exits non-zero WITHOUT touching the previous good files.
+ * Env: HL_SHARD_INDEX, HL_SHARD_COUNT, HL_FRAGMENT_OUT,
+ *   HL_FROM_FRAGMENTS, HL_SHARD_CAP, HL_MIN_SHARDS, HL_MIN_OK_PCT.
  */
 
 import fs from 'node:fs';
@@ -161,14 +186,24 @@ async function hlInfo(payload, timeoutMs) {
   return fetchJson(API, { method: 'POST', body: payload, timeoutMs });
 }
 
-// Retry once with 2 s backoff on 429 / 5xx / network error.
+// Retry once with 2 s backoff on 429 / 5xx / network error — PLUS a
+// SECOND retry (5 s backoff) ONLY for 429 (census sharding, 1 Dec 2026:
+// the global throttle burst at ~90 s of aggregate load is short-lived,
+// so a longer second backoff recovers most of the wallets the first
+// retry missed). Every 429 RESPONSE is counted in rateLimitEvents.
 async function hlInfoRetry(payload, timeoutMs, stats) {
   const r1 = await hlInfo(payload, timeoutMs);
   if (r1.status === 200) return { ...r1, retries: 0 };
   if (r1.status === 429) stats.rateLimitEvents++;
   await sleep(2000);
   const r2 = await hlInfo(payload, timeoutMs);
-  if (r2.status === 429) stats.rateLimitEvents++;
+  if (r2.status === 429) {
+    stats.rateLimitEvents++;
+    await sleep(5000);
+    const r3 = await hlInfo(payload, timeoutMs);
+    if (r3.status === 429) stats.rateLimitEvents++;
+    return { ...r3, retries: 2 };
+  }
   return { ...r2, retries: 1 };
 }
 
@@ -183,6 +218,13 @@ function parseArgs(argv) {
     method: env('HL_METHOD', 'leaderboard'),
     timeoutMs: Number(env('HL_TIMEOUT_MS', 20000)),
     fallbackSecs: Number(env('HL_FALLBACK_SECS', 120)),
+    shardIndex: Number(env('HL_SHARD_INDEX', -1)),
+    shardCount: Number(env('HL_SHARD_COUNT', 1)),
+    fragmentOut: env('HL_FRAGMENT_OUT', ''),
+    fromFragments: env('HL_FROM_FRAGMENTS', ''),
+    shardCap: Number(env('HL_SHARD_CAP', 0)),
+    minShards: Number(env('HL_MIN_SHARDS', 5)),
+    minOkPct: Number(env('HL_MIN_OK_PCT', 50)),
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -194,6 +236,13 @@ function parseArgs(argv) {
     else if (a === '--sl-probe-cap') o.slProbeCap = Number(argv[++i]);
     else if (a === '--method') o.method = argv[++i];
     else if (a === '--fallback-secs') o.fallbackSecs = Number(argv[++i]);
+    else if (a === '--shard') o.shardIndex = Number(argv[++i]);
+    else if (a === '--shards') o.shardCount = Number(argv[++i]);
+    else if (a === '--fragment-out') o.fragmentOut = argv[++i];
+    else if (a === '--from-fragments') o.fromFragments = argv[++i];
+    else if (a === '--shard-cap') o.shardCap = Number(argv[++i]);
+    else if (a === '--min-shards') o.minShards = Number(argv[++i]);
+    else if (a === '--min-ok-pct') o.minOkPct = Number(argv[++i]);
   }
   return o;
 }
@@ -270,6 +319,51 @@ async function discoverLeaderboard(cap, stats) {
   return picked;
 }
 
+// Tier label shared with the shard discovery below (same thresholds as
+// discoverLeaderboard's tiers — keep them in sync).
+function tierLabel(v) {
+  if (v < 1000) return '<$1k';
+  if (v < 100000) return '$1k-$100k';
+  return '>$100k';
+}
+
+// ---------- DISCOVERY: census shard (round-robin over ALL eligible) ----------
+// Same leaderboard download as discoverLeaderboard, but NO sampling cap
+// and NO stratification: this shard takes every eligible wallet whose
+// leaderboard index satisfies i % shardCount === shardIndex. Round-robin
+// balances tiers across shards whatever the file's ordering is. NO
+// recentTrades fallback here: a fallback would produce a different
+// wallet set than the census partition, so a failed download exits
+// non-zero and the shard simply contributes no fragment (the merge
+// tolerates missing shards). shardCap > 0 slices the shard's list —
+// local testing only; production leaves it 0 (full census).
+async function discoverLeaderboardShard(shardIndex, shardCount, shardCap, stats) {
+  const t0 = Date.now();
+  const r = await fetchJson(LEADERBOARD_URL, { timeoutMs: 120000 });
+  const secs = (Date.now() - t0) / 1000;
+  const rows = Array.isArray(r.json) ? r.json
+    : (r.json && Array.isArray(r.json.leaderboardRows) ? r.json.leaderboardRows : null);
+  if (r.status !== 200 || !rows) {
+    throw new Error(`leaderboard download failed: status=${r.status} raw=${r.raw}`);
+  }
+  stats.leaderboardRows = rows.length;
+  stats.leaderboardDownloadSecs = +secs.toFixed(1);
+  const eligible = [];
+  for (const row of rows) {
+    const v = Number(row.accountValue);
+    if (!Number.isFinite(v) || v <= 0) continue;
+    const addr = String(row.ethAddress || '').toLowerCase();
+    if (!addr) continue;
+    eligible.push({ address: addr, tier: tierLabel(v) });
+  }
+  stats.discoveredAddresses = eligible.length;
+  let mine = eligible.filter((_, i) => i % shardCount === shardIndex);
+  if (shardCap > 0) mine = mine.slice(0, shardCap);
+  console.log(`[discover] shard ${shardIndex}/${shardCount}: leaderboard ${rows.length} rows, ` +
+    `${eligible.length} eligible, mine=${mine.length}, download ${secs.toFixed(1)}s`);
+  return mine;
+}
+
 // ---------- DISCOVERY FALLBACK: recentTrades polling (bounded window) ----------
 async function discoverRecentTrades(cap, windowSecs, stats) {
   console.log(`[discover] FALLBACK: polling recentTrades BTC/ETH/SOL for ${windowSecs}s ...`);
@@ -298,9 +392,123 @@ async function discoverRecentTrades(cap, windowSecs, stats) {
   return [...users].slice(0, cap).map((a) => ({ address: a, tier: null }));
 }
 
+// ---------- SHARD FRAGMENT (census mode) ----------
+// A fragment carries ONLY what the merge needs to reproduce the
+// aggregation exactly: per wallet with positions, the position fields
+// the aggregation reads (coin, szi, entryPx, liquidationPx,
+// leverage.value/type) — same shape/types as the API returns — plus
+// per-shard counters. Wallets without positions are NOT listed (they
+// contribute nothing to the aggregates); their counts live in the
+// stats block. No markPrices here — the merge fetches allMids once.
+// A fragment is written atomically, only on shard success.
+function buildFragment({ shardIndex, shardCount, sampled, states, stats }) {
+  const strataMap = {};
+  const wallets = [];
+  for (let i = 0; i < sampled.length; i++) {
+    const st = states[i];
+    const tier = sampled[i].tier;
+    const s = strataMap[tier] || (strataMap[tier] = { label: tier, sampled: 0, withPositions: 0 });
+    s.sampled++;
+    if (!st || !Array.isArray(st.assetPositions)) continue;
+    const positions = st.assetPositions.map((ap) => ap.position).filter(Boolean);
+    if (!positions.length) continue;
+    s.withPositions++;
+    wallets.push({
+      address: sampled[i].address,
+      tier,
+      positions: positions.map((p) => ({
+        coin: p.coin,
+        szi: p.szi,
+        entryPx: p.entryPx,
+        liquidationPx: p.liquidationPx,
+        leverage: p.leverage ? { value: p.leverage.value, type: p.leverage.type } : null,
+      })),
+    });
+  }
+  return {
+    schemaVersion: 1,
+    kind: 'hl-shard-fragment',
+    shardIndex, shardCount,
+    startedAt: stats.startedAt,
+    finishedAt: new Date().toISOString(),
+    leaderboardRows: stats.leaderboardRows,
+    eligibleAddresses: stats.discoveredAddresses,
+    leaderboardDownloadSecs: stats.leaderboardDownloadSecs,
+    fetchSecs: stats.fetch.secondsTotal,
+    attempted: stats.fetch.walletsAttempted,
+    ok: stats.fetch.walletsOk,
+    errors: stats.errors,
+    retries: stats.retries,
+    rateLimitEvents: stats.rateLimitEvents,
+    msTotal: stats.fetch.msTotal,
+    msMax: stats.fetch.msMax,
+    strata: Object.values(strataMap),
+    wallets,
+  };
+}
+
+// Read shard-*.json fragments from a directory (downloaded artifacts).
+// Invalid/unreadable files are skipped with a warning; duplicates by
+// shardIndex are deduped (first wins); result is sorted by shardIndex
+// so the merge order is deterministic. A missing directory = no
+// fragments (the caller then fails its min-shards guard).
+function loadFragments(dir) {
+  let files = [];
+  try {
+    files = fs.readdirSync(dir)
+      .filter((f) => f.startsWith('shard-') && f.endsWith('.json'))
+      .sort();
+  } catch {
+    return [];
+  }
+  const frags = [];
+  for (const f of files) {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (!j || j.schemaVersion !== 1 || j.kind !== 'hl-shard-fragment' || !Array.isArray(j.wallets)) {
+        console.error(`[fragments] skipping invalid ${f}`);
+        continue;
+      }
+      frags.push(j);
+    } catch (e) {
+      console.error(`[fragments] skipping unreadable ${f}: ${e.message}`);
+    }
+  }
+  const seen = new Set();
+  const uniq = [];
+  for (const j of frags.sort((a, b) => a.shardIndex - b.shardIndex)) {
+    if (seen.has(j.shardIndex)) continue;
+    seen.add(j.shardIndex);
+    uniq.push(j);
+  }
+  return uniq;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const startedAt = new Date().toISOString();
+  const shardMode = opts.shardCount > 1;
+  const fragmentMode = Boolean(opts.fromFragments);
+  if (shardMode && fragmentMode) {
+    console.error('[fatal] --shard and --from-fragments are mutually exclusive');
+    process.exit(1);
+  }
+  if (shardMode && (opts.shardIndex < 0 || opts.shardIndex >= opts.shardCount)) {
+    console.error(`[fatal] shard index ${opts.shardIndex} out of range for ${opts.shardCount} shards`);
+    process.exit(1);
+  }
+  if (shardMode && !opts.fragmentOut) {
+    console.error('[fatal] shard mode requires --fragment-out');
+    process.exit(1);
+  }
+  // startedAt is the merge's own start in normal mode; in fragment mode
+  // it is overwritten with the earliest shard's start, so elapsedSecs
+  // covers the whole census cycle (shard start -> merge finish).
+  let startedAt = new Date().toISOString();
+  // states/sampled: fetch results in normal/shard mode, reconstructed
+  // from fragments in fragment mode. shardSummary is set only in
+  // fragment mode and spread into both outputs' sample blocks.
+  let states = null;
+  let shardSummary = null;
   const stats = {
     startedAt, cap: opts.cap, concurrency: opts.conc,
     rateLimitEvents: 0, errors: 0, retries: 0,
@@ -310,57 +518,166 @@ async function main() {
   };
 
   // ---------- 1. DISCOVERY ----------
+  // Three modes: fragment (merge — reconstruct from shard fragments,
+  // no discovery/fetch), shard (round-robin census partition), normal
+  // (single-job stratified sample, unchanged).
   let sampled;
   let method = opts.method;
-  try {
-    if (method === 'leaderboard') {
-      sampled = await discoverLeaderboard(opts.cap, stats);
-    } else {
-      sampled = await discoverRecentTrades(opts.cap, opts.fallbackSecs, stats);
+  if (fragmentMode) {
+    const frags = loadFragments(opts.fromFragments);
+    const total = frags.length ? frags[0].shardCount : opts.shardCount;
+    if (frags.length < opts.minShards) {
+      console.error(`[fatal] only ${frags.length}/${total} shard fragments present (min ${opts.minShards}); leaving previous files untouched`);
+      process.exit(1);
     }
-  } catch (e) {
-    if (method === 'leaderboard') {
-      console.error(`[discover] leaderboard failed (${e.message}) — falling back to recentTrades`);
-      method = 'recentTrades-discovery';
-      sampled = await discoverRecentTrades(opts.cap, opts.fallbackSecs, stats);
-    } else {
-      throw e;
+    sampled = [];
+    states = [];
+    const strataMap = {};
+    let discovered = 0, lbRows = 0, lbSecs = 0;
+    let attempted = 0, ok = 0, errors = 0, retries = 0, rle = 0, msTotal = 0, msMax = 0, fetchSecsMax = 0;
+    let earliestStart = null;
+    const perShard = [];
+    const missing = [];
+    for (let s = 0; s < total; s++) {
+      const f = frags.find((x) => x.shardIndex === s);
+      if (!f) { missing.push(s); continue; }
+      perShard.push({
+        index: s, attempted: f.attempted, ok: f.ok,
+        rateLimitEvents: f.rateLimitEvents, errors: f.errors, fetchSecs: f.fetchSecs,
+      });
+      discovered = Math.max(discovered, f.eligibleAddresses || 0);
+      lbRows = Math.max(lbRows, f.leaderboardRows || 0);
+      lbSecs = Math.max(lbSecs, f.leaderboardDownloadSecs || 0);
+      attempted += f.attempted; ok += f.ok; errors += f.errors;
+      retries += f.retries; rle += f.rateLimitEvents;
+      msTotal += f.msTotal || 0; msMax = Math.max(msMax, f.msMax || 0);
+      fetchSecsMax = Math.max(fetchSecsMax, f.fetchSecs || 0);
+      if (f.startedAt && (!earliestStart || f.startedAt < earliestStart)) earliestStart = f.startedAt;
+      for (const st of f.strata || []) {
+        const m = strataMap[st.label] || (strataMap[st.label] = { label: st.label, sampled: 0, withPositions: 0 });
+        m.sampled += st.sampled;
+        // withPositions is NOT summed here: section 3b fills it from the
+        // reconstructed sampled/states, exactly like the single-job mode
+        // (the fragments' withPositions counts are informational only —
+        // summing them AND letting 3b count would double-count).
+      }
+      for (const w of f.wallets) {
+        sampled.push({ address: w.address, tier: w.tier });
+        states.push({ assetPositions: w.positions.map((p) => ({ position: p })) });
+      }
     }
-  }
-  if (method === 'leaderboard') method = 'leaderboard-stratified';
-  if (!sampled.length) {
-    console.error('[fatal] discovery produced 0 addresses; leaving previous file untouched');
-    process.exit(1);
+    stats.discoveredAddresses = discovered;
+    stats.leaderboardRows = lbRows;
+    stats.leaderboardDownloadSecs = lbSecs;
+    stats.strata = Object.values(strataMap);
+    stats.fetch.walletsAttempted = attempted;
+    stats.fetch.walletsOk = ok;
+    stats.fetch.msTotal = msTotal;
+    stats.fetch.msMax = msMax;
+    stats.fetch.secondsTotal = +fetchSecsMax.toFixed(1);
+    stats.errors = errors;
+    stats.retries = retries;
+    stats.rateLimitEvents = rle;
+    stats.sampledTotal = attempted;
+    if (earliestStart) startedAt = earliestStart;
+    method = 'leaderboard-census';
+    shardSummary = { total, present: frags.length, missing, perShard };
+    console.log(`[merge] ${frags.length}/${total} shards present (missing: ${missing.join(',') || 'none'}), ` +
+      `attempted=${attempted} ok=${ok} rateLimitEvents=${rle} errors=${errors}`);
+  } else if (shardMode) {
+    try {
+      sampled = await discoverLeaderboardShard(opts.shardIndex, opts.shardCount, opts.shardCap, stats);
+    } catch (e) {
+      console.error(`[fatal] shard discovery failed (${e.message}); no fragment written`);
+      process.exit(1);
+    }
+    method = 'leaderboard-census';
+    if (!sampled.length) {
+      console.error('[fatal] shard discovery produced 0 addresses; no fragment written');
+      process.exit(1);
+    }
+  } else {
+    try {
+      if (method === 'leaderboard') {
+        sampled = await discoverLeaderboard(opts.cap, stats);
+      } else {
+        sampled = await discoverRecentTrades(opts.cap, opts.fallbackSecs, stats);
+      }
+    } catch (e) {
+      if (method === 'leaderboard') {
+        console.error(`[discover] leaderboard failed (${e.message}) — falling back to recentTrades`);
+        method = 'recentTrades-discovery';
+        sampled = await discoverRecentTrades(opts.cap, opts.fallbackSecs, stats);
+      } else {
+        throw e;
+      }
+    }
+    if (method === 'leaderboard') method = 'leaderboard-stratified';
+    if (!sampled.length) {
+      console.error('[fatal] discovery produced 0 addresses; leaving previous file untouched');
+      process.exit(1);
+    }
   }
 
-  // ---------- 2. FETCH clearinghouseState ----------
-  console.log(`[fetch] clearinghouseState x${sampled.length} conc=${opts.conc} timeout=${opts.timeoutMs}ms ...`);
-  const fetchT0 = Date.now();
-  const states = new Array(sampled.length).fill(null);
-  let idx = 0;
-  async function worker() {
-    while (idx < sampled.length) {
-      const i = idx++;
-      const r = await hlInfoRetry({ type: 'clearinghouseState', user: sampled[i].address }, opts.timeoutMs, stats);
-      stats.fetch.walletsAttempted++;
-      if (r.retries) stats.retries += r.retries;
-      if (r.status === 200 && r.json) {
-        stats.fetch.walletsOk++;
-        states[i] = r.json;
-      } else {
-        stats.errors++;
+  // ---------- 2. FETCH clearinghouseState (skipped in fragment mode) ----------
+  // fetchPer100: wall-clock seconds per 100 wallets. In fragment mode
+  // the shards fetched in parallel, so it is the SLOWEST shard's time
+  // per 100 wallets — the parallel wall time, not a sum.
+  let fetchPer100 = null;
+  if (fragmentMode) {
+    fetchPer100 = stats.fetch.walletsOk
+      ? +((stats.fetch.secondsTotal / stats.fetch.walletsOk) * 100).toFixed(1) : null;
+  } else {
+    console.log(`[fetch] clearinghouseState x${sampled.length} conc=${opts.conc} timeout=${opts.timeoutMs}ms ...`);
+    const fetchT0 = Date.now();
+    states = new Array(sampled.length).fill(null);
+    let idx = 0;
+    async function worker() {
+      while (idx < sampled.length) {
+        const i = idx++;
+        const r = await hlInfoRetry({ type: 'clearinghouseState', user: sampled[i].address }, opts.timeoutMs, stats);
+        stats.fetch.walletsAttempted++;
+        if (r.retries) stats.retries += r.retries;
+        if (r.status === 200 && r.json) {
+          stats.fetch.walletsOk++;
+          states[i] = r.json;
+        } else {
+          stats.errors++;
+        }
+        stats.fetch.msTotal += r.ms;
+        if (r.ms > stats.fetch.msMax) stats.fetch.msMax = r.ms;
       }
-      stats.fetch.msTotal += r.ms;
-      if (r.ms > stats.fetch.msMax) stats.fetch.msMax = r.ms;
+    }
+    await Promise.all(Array.from({ length: Math.min(opts.conc, sampled.length) }, worker));
+    const fetchSecs = (Date.now() - fetchT0) / 1000;
+    stats.fetch.secondsTotal = +fetchSecs.toFixed(1);
+    fetchPer100 = stats.fetch.walletsOk
+      ? +((fetchSecs / stats.fetch.walletsOk) * 100).toFixed(1) : null;
+    console.log(`[fetch] ok=${stats.fetch.walletsOk}/${stats.fetch.walletsAttempted} in ${fetchSecs.toFixed(1)}s ` +
+      `(${(stats.fetch.walletsOk / Math.max(fetchSecs, 0.01)).toFixed(2)}/s, avg ${(stats.fetch.msTotal / Math.max(stats.fetch.walletsAttempted, 1)).toFixed(0)}ms, max ${stats.fetch.msMax}ms)`);
+    if (shardMode) {
+      // Shard job ends here: write the fragment, no aggregation, no
+      // data/*.json writes. The merge job does the rest.
+      const frag = buildFragment({
+        shardIndex: opts.shardIndex, shardCount: opts.shardCount,
+        sampled, states, stats,
+      });
+      const fragPath = path.resolve(opts.fragmentOut);
+      fs.mkdirSync(path.dirname(fragPath), { recursive: true });
+      const fragTmp = `${fragPath}.tmp.${process.pid}`;
+      fs.writeFileSync(fragTmp, JSON.stringify(frag));
+      fs.renameSync(fragTmp, fragPath);
+      console.log(`[wrote] ${fragPath} (${(fs.statSync(fragPath).size / 1024).toFixed(1)} KB, ` +
+        `${frag.wallets.length} wallets with positions)`);
+      console.log(JSON.stringify({
+        mode: 'shard', shardIndex: opts.shardIndex, shardCount: opts.shardCount,
+        attempted: frag.attempted, ok: frag.ok, withPositions: frag.wallets.length,
+        rateLimitEvents: frag.rateLimitEvents, errors: frag.errors,
+        fetchSecs: frag.fetchSecs,
+      }, null, 2));
+      return;
     }
   }
-  await Promise.all(Array.from({ length: Math.min(opts.conc, sampled.length) }, worker));
-  const fetchSecs = (Date.now() - fetchT0) / 1000;
-  stats.fetch.secondsTotal = +fetchSecs.toFixed(1);
-  const fetchPer100 = stats.fetch.walletsOk
-    ? +((fetchSecs / stats.fetch.walletsOk) * 100).toFixed(1) : null;
-  console.log(`[fetch] ok=${stats.fetch.walletsOk}/${stats.fetch.walletsAttempted} in ${fetchSecs.toFixed(1)}s ` +
-    `(${(stats.fetch.walletsOk / Math.max(fetchSecs, 0.01)).toFixed(2)}/s, avg ${(stats.fetch.msTotal / Math.max(stats.fetch.walletsAttempted, 1)).toFixed(0)}ms, max ${stats.fetch.msMax}ms)`);
 
   // ---------- 3a. markPrices (allMids, once) ----------
   const mids = await hlInfoRetry({ type: 'allMids' }, opts.timeoutMs, stats);
@@ -462,12 +779,28 @@ async function main() {
 
   // Guard: never replace a good file with a near-empty one. Thresholds are
   // absolute in production (cap 5000) but scale down for small test caps.
-  const minWalletsOk = Math.min(50, Math.max(1, Math.ceil(opts.cap * 0.5)));
-  const minPositions = Math.min(50, Math.max(1, opts.cap));
+  // In fragment mode the census guard applies instead: a partial census
+  // (missing shards) is still usable, but a merge covering less than
+  // minOkPct of its expected wallets — or fewer than 500 positions
+  // (the coverage contract's minPositions) — is not.
+  let minWalletsOk, minPositions;
+  if (fragmentMode) {
+    const expected = stats.discoveredAddresses * (shardSummary.present / shardSummary.total);
+    minWalletsOk = Math.ceil(expected * (opts.minOkPct / 100));
+    minPositions = 500;
+  } else {
+    minWalletsOk = Math.min(50, Math.max(1, Math.ceil(opts.cap * 0.5)));
+    minPositions = Math.min(50, Math.max(1, opts.cap));
+  }
   if (stats.fetch.walletsOk < minWalletsOk || positionsTotal < minPositions) {
-    console.error(`[fatal] too little usable data (walletsOk=${stats.fetch.walletsOk}, positions=${positionsTotal}); leaving previous file untouched`);
+    console.error(`[fatal] too little usable data (walletsOk=${stats.fetch.walletsOk} < ${minWalletsOk}, positions=${positionsTotal} < ${minPositions}); leaving previous file untouched`);
     process.exit(1);
   }
+
+  // Wallets actually fetched, for the sample blocks. In fragment mode
+  // `sampled` holds only the wallets WITH positions (that is all the
+  // fragments carry); the attempted total lives in stats.sampledTotal.
+  const sampledWalletsForSample = stats.sampledTotal ?? sampled.length;
 
   levValues.sort((a, b) => a - b);
   const median = levValues.length ? levValues[Math.floor(levValues.length / 2)] : null;
@@ -723,7 +1056,7 @@ async function main() {
 
     const sampleBlock = {
       discoveredAddresses: stats.discoveredAddresses,
-      sampledWallets: sampled.length,
+      sampledWallets: sampledWalletsForSample,
       walletsOk: stats.fetch.walletsOk,
       walletsWithPositions: stats.fetch.walletsWithPositions,
       walletsWithPositionsPct: stats.fetch.walletsOk
@@ -742,6 +1075,7 @@ async function main() {
       errors: stats.errors + probeStats.errors,
       elapsedSecs,
       fetchSecondsPer100Wallets: fetchPer100,
+      ...(shardSummary ? { shards: shardSummary } : {}),
     };
     return {
       schemaVersion: 1,
@@ -774,7 +1108,7 @@ async function main() {
     method,
     sample: {
       discoveredAddresses: stats.discoveredAddresses,
-      sampledWallets: sampled.length,
+      sampledWallets: sampledWalletsForSample,
       walletsOk: stats.fetch.walletsOk,
       walletsWithPositions: stats.fetch.walletsWithPositions,
       walletsWithPositionsPct: stats.fetch.walletsOk
@@ -790,6 +1124,7 @@ async function main() {
       errors: stats.errors,
       elapsedSecs,
       fetchSecondsPer100Wallets: fetchPer100,
+      ...(shardSummary ? { shards: shardSummary } : {}),
     },
     markPrices,
     leverage: {
@@ -855,7 +1190,7 @@ async function main() {
       `${posEntries} positions in ${posCoins.length} coins, history ${positionsOutput.history.length} entries)`);
   }
   console.log(JSON.stringify({
-    method, sampled: sampled.length, walletsOk: stats.fetch.walletsOk,
+    method, sampled: sampledWalletsForSample, walletsOk: stats.fetch.walletsOk,
     withPositions: stats.fetch.walletsWithPositions,
     positions: positionsTotal, totalNotionalUsd: +totalNotional.toFixed(0),
     levMedian: median, levMean: mean == null ? null : +mean.toFixed(2),

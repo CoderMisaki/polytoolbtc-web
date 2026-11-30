@@ -21,7 +21,8 @@ file keeps the raw points behind them (top 12 coins only).
   "schemaVersion": 1,
   "generatedAt": "2026-11-30T14:42:16.065Z",  // UTC ISO-8601, same run as the leverage file
   "source": "hyperliquid-api",
-  "method": "leaderboard-stratified",          // or "recentTrades-discovery" (fallback)
+  "method": "leaderboard-stratified",          // or "recentTrades-discovery" (fallback),
+                                                // or "leaderboard-census" (9-shard census, §8)
   "sample": { ... },                            // §2, same shape as leverage schema §2
   "markPrices": { "BTC": 59201.5, "ETH": 1642.65 },  // §3
   "positions": { ... },                         // §4, the real positions
@@ -237,3 +238,44 @@ caps the sampler still writes the file (the write guard scales down),
 so a local cap-400 file is THIN by this contract (`walletsWithPositions`
 70 < 100) — the engine must apply the thin-sample rule to it, and lane
 2 must test against the production cap-5000 file, not the local one.
+
+## 8. Census mode (1 Dec 2026 — 9 parallel shards)
+
+Since 1 Dec 2026 the file is a **census, not a sample**: every 10 min,
+9 parallel GitHub Actions matrix jobs fetch `clearinghouseState` for
+**every** eligible leaderboard wallet (~43k, `accountValue > 0`,
+round-robin split `i % 9 === shard`), and one merge job assembles both
+output files from the shard fragments (see leverage schema §12 for the
+full design: stagger 20 s, 429 second retry, merge guards, `sample.shards`).
+
+Differences from the old 5,000-wallet sample, specific to this file:
+
+- `method` is `"leaderboard-census"`.
+- `sample.sampledWallets` is the census attempted total (~43k);
+  `sample.positionsTotal` is now ~35–40k positions per cycle (was ~4.6k),
+  `positionsWithLiqPx` ~60–65% of those. **File size grows with the
+  census and the 300 KB target in §1/§4 no longer holds: measured
+  1 Dec 2026, the 5k-sample file is 110 KB for 1,238 emitted entries
+  (2,700 with-liq positions, identical-liqPx merge on); at ~8.6x
+  census scale that extrapolates to ~10.5k entries ≈ 950 KB–1.1 MB.**
+  This is accepted, not silently worked around: the §4 lever order
+  forbids subsampling positions within a coin, and the merge rule
+  (identical liqPx only) is unchanged. The engine fetches this file on
+  a 5-minute cache, so ~1 MB per fetch is fine; the git-history cost
+  (one commit per 10-min cycle) is the price of a real census. The
+  leverage file (`hyperliquid-leverage.json`) stays small — it is
+  aggregates only (fixed-size histograms + bounded bands).
+- `sample.shards` (same block as leverage schema §2) records per-shard
+  coverage; `sample.rateLimitEvents` is summed across shards + the
+  stop-loss probe, as before.
+- `sample.shards` (same block as leverage schema §2) records per-shard
+  coverage; `sample.rateLimitEvents` is summed across shards + the
+  stop-loss probe, as before.
+- The stop-loss probe (§6) still probes a bounded prefix (default 200)
+  of the wallets-with-positions list — in census mode that list is in
+  deterministic shard order (shard 0 first), so the probe covers the
+  first 200 with-position wallets of shard 0's slice, not a cross-shard
+  spread. The probe's `walletsProbed` + `probedAt` still scope the
+  verdict honestly; the probe is an audit sample, not a census claim.
+- History (§5) is unchanged: the merge job reads the previous file from
+  the repo checkout, appends this cycle, trims to 144.

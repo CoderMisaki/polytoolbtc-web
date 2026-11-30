@@ -19,7 +19,8 @@ and (for the coins covered) the liquidation-price placement become data-driven.
   "schemaVersion": 1,
   "generatedAt": "2026-11-30T13:20:00.000Z",   // UTC ISO-8601, job run time
   "source": "hyperliquid-api",
-  "method": "leaderboard-stratified",          // or "recentTrades-discovery" (fallback)
+  "method": "leaderboard-stratified",          // or "recentTrades-discovery" (fallback),
+                                                // or "leaderboard-census" (9-shard census, §12)
   "sample": { ... },                            // §2 honesty/coverage
   "markPrices": { "BTC": 59598.0, "ETH": 1980.5 },  // §3, allMids at generation
   "leverage": { ... },                          // §4
@@ -62,7 +63,15 @@ Rules:
   "rateLimitEvents": 0,             // count of HTTP 429 responses seen (after retries)
   "errors": 2,                      // non-200 / timeout / unparseable, after 1 retry
   "elapsedSecs": 380,               // whole job run
-  "fetchSecondsPer100Wallets": 24.1 // clearinghouseState only, measured
+  "fetchSecondsPer100Wallets": 24.1, // clearinghouseState only, measured
+  // Census mode only (§12): per-shard coverage. Absent in single-job mode.
+  "shards": {
+    "total": 9, "present": 9, "missing": [],
+    "perShard": [
+      { "index": 0, "attempted": 4767, "ok": 4767,
+        "rateLimitEvents": 0, "errors": 0, "fetchSecs": 221.9 }
+    ]
+  }
 }
 ```
 
@@ -311,3 +320,47 @@ prototype and differs from this schema in exactly these ways:
    only) — production adds it.
 4. The fixture has no `markPrices` and no `coverage` block — production
    must include both.
+
+## 12. Census mode (1 Dec 2026 — 9 parallel shards)
+
+Since 1 Dec 2026 the file is a **census, not a sample**: every 10 min,
+9 parallel GitHub Actions matrix jobs fetch `clearinghouseState` for
+**every** eligible leaderboard wallet (~43k, `accountValue > 0`,
+round-robin split `i % 9 === shard`), and one merge job assembles both
+output files from the shard fragments
+(`scripts/hyperliquid-sampler.mjs --shard N --shards 9 --fragment-out …`
+and `--from-fragments …`). The aggregation / probe / build / atomic-write
+path is **shared** with the old single-job sampler — one code path, so
+the output shape is unchanged; only these things differ:
+
+- `method` is `"leaderboard-census"`. The engine's legend maps unknown
+  method strings through verbatim, so it displays as "leaderboard-census".
+- `sample.sampledWallets` is the census attempted total (~43k), not 5,000.
+  `sample.strata` now counts the FULL eligible population per tier
+  (sampled = all eligible in that tier).
+- `sample.shards` (§2) records per-shard coverage: `total` (9),
+  `present`, `missing` (shard indices with no fragment), and `perShard`
+  (attempted/ok/rateLimitEvents/errors/fetchSecs each). A missing shard
+  means a partial census — the file still writes (see guards below) and
+  the gap is visible here, never silent.
+- `sample.elapsedSecs` covers the whole census cycle (earliest shard
+  start → merge finish); `fetchSecondsPer100Wallets` is the SLOWEST
+  shard's wall time per 100 wallets (parallel time, not a sum).
+- `sample.rateLimitEvents` is summed across shards (+ the stop-loss
+  probe, positions file only, as before). Watch it per cycle: the
+  1 Dec 2026 rate-limit test (run 46519475860) measured 166x 429
+  (0.39%) over 42,898 wallets with 38 wallets lost (0.09%) — a short
+  global throttle burst at ~90 s of aggregate load, not a hard limit.
+  Shards stagger their start by 20 s each and retry 429s a second time
+  (5 s backoff) to soften it. **If 429s exceed 1% of wallets attempted
+  in a cycle, that is a signal to review (fewer shards / lower conc),
+  not an automatic change** — the decision stays with the operator.
+- Merge guards (a failed merge never touches the previous good files):
+  at least 5 of 9 fragments present, `walletsOk >= 50%` of the expected
+  coverage (eligible × present/total), and `positionsTotal >= 500`.
+- `coverage` (§7) is unchanged; the thin-sample rule still applies
+  (it should never trigger on a census file — if it does, the file is
+  a partial census and the engine treats it accordingly).
+- The old single-job stratified mode still exists in the sampler
+  (no `--shard` / `--from-fragments` flags) and is used for local
+  testing; its output keeps `method: "leaderboard-stratified"`.

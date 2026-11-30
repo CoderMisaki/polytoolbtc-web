@@ -1,25 +1,27 @@
 # Hyperliquid leverage + positions calibration data for the liquidation heatmap.
 #
-# Every 10 min this samples up to 5,000 Hyperliquid wallets (stratified by
-# accountValue from the static leaderboard file) via clearinghouseState and
-# writes measured leverage mix + exact liquidation-price bands to
-# data/hyperliquid-leverage.json (schema: scripts/hyperliquid-leverage-schema.md)
-# and real per-position liquidation prices + 24 h band history to
-# data/hyperliquid-positions.json (schema: scripts/hyperliquid-positions-schema.md).
-# The heatmap engine reads those files; the built-in assumed LEVERAGE_MIX is
-# only a fallback when a file is missing/stale/thin (schema §7).
+# CENSUS (1 Dec 2026): every 10 min this fetches clearinghouseState for
+# EVERY eligible Hyperliquid wallet (~43k, leaderboard accountValue > 0)
+# in 9 parallel matrix shards (round-robin split), then one merge job
+# assembles data/hyperliquid-leverage.json + data/hyperliquid-positions.json
+# with the SAME schema as the old 5,000-wallet stratified sample
+# (scripts/hyperliquid-leverage-schema.md, scripts/hyperliquid-positions-schema.md).
+# method is now "leaderboard-census"; sample.shards records per-shard
+# coverage. Rate-limit test 1 Dec 2026 (run 46519475860): 42,898 wallets,
+# 99.91% ok, 166x 429 (0.39%), 38 wallets lost (0.09%) — no hard limit.
+# Shards stagger their start by 20 s each and retry 429s a 2nd time
+# (5 s backoff) to soften the ~90 s global throttle burst.
 #
-# Timing (measured 30 Nov 2026, lane 1): runner does ~16 wallets/s
-# (1,500 wallets = 94 s sampler, 1m41 s whole job). 5,000 wallets extrapolate
-# to ~310 s fetch + ~1 min bounded stop-loss probe + overhead ≈ 6.5 min
-# total — inside the 10-min cycle and the 15-min timeout below.
-#
-# Safety: the sampler writes atomically and exits non-zero WITHOUT touching
-# the previous good file when discovery/fetch/mark-price data is unusable,
-# so a failed run never corrupts the file (staleness rule applies instead).
-# The commit step below only runs on sampler success.
-# Runs are serialized (concurrency group) because a slow runner could
-# otherwise overlap the next 10-min tick; queued runs wait, never cancel.
+# Timing (measured 1 Dec 2026): shard fetch 222-282 s; merge ~2-3 min
+# (allMids + bounded stop-loss probe + commit). Whole run ~8-9 min,
+# inside the 10-min cycle. Runs are serialized (concurrency group)
+# because a slow run could otherwise overlap the next 10-min tick;
+# queued runs wait, never cancel.
+# A failed shard just means a missing fragment: the merge still writes
+# a valid file from the shards that succeeded (>= 5 of 9 required,
+# walletsOk >= 50% of expected coverage), and records the gap in
+# sample.shards.missing. A failed merge never touches the previous good
+# files (atomic writes + guard thresholds, same as before).
 # Workflow triggers only on schedule + manual dispatch, NOT on push, so
 # its own commits never trigger a new run (no loop).
 
@@ -40,18 +42,59 @@ concurrency:
 jobs:
   sample:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Sample Hyperliquid leverage
-        run: node scripts/hyperliquid-sampler.mjs
+      # Stagger shard starts by 20 s each: spreads the aggregate request
+      # ramp so the ~90 s global throttle burst (test run 46519475860)
+      # hits fewer shards at once. Shard 8 starts at 160 s; worst case
+      # 160 + 282 s fetch = ~7.5 min, still inside the cycle.
+      - name: Stagger shard start
+        run: sleep $(( ${{ matrix.shard }} * 20 ))
+      - name: Sample shard ${{ matrix.shard }} of 9
+        run: node scripts/hyperliquid-sampler.mjs --shard ${{ matrix.shard }} --shards 9 --fragment-out fragments/shard-${{ matrix.shard }}.json
+      - name: Upload shard fragment
+        uses: actions/upload-artifact@v4
+        with:
+          name: hl-shard-${{ matrix.shard }}
+          path: fragments/shard-${{ matrix.shard }}.json
+          retention-days: 1
+
+  merge:
+    needs: sample
+    # Run even when some shards failed (partial census is still usable);
+    # do not run on cancellation.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Download shard fragments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hl-shard-*
+          merge-multiple: true
+          path: fragments
+        # Zero artifacts (all shards failed) must not fail this step —
+        # the merge script itself fails its min-shards guard instead.
+        continue-on-error: true
+      - name: Merge shards into leverage + positions
+        run: node scripts/hyperliquid-sampler.mjs --from-fragments fragments
       - name: Validate JSON
         run: |
           node -e "const j=require('./data/hyperliquid-leverage.json'); if(j.schemaVersion!==1||!j.sample||!j.leverage||!j.coverage) throw new Error('bad leverage schema'); console.log('leverage ok', j.sample.sampledWallets, 'wallets,', j.sample.positionsTotal, 'positions,', j.generatedAt)"
           node -e "const j=require('./data/hyperliquid-positions.json'); if(j.schemaVersion!==1||!j.sample||!j.positions||!j.history||!j.stopLoss||!j.coverage) throw new Error('bad positions schema'); const n=Object.values(j.positions).reduce((s,c)=>s+c.long.length+c.short.length,0); console.log('positions ok', j.sample.sampledWallets, 'wallets,', n, 'positions, history', j.history.length, 'entries,', j.generatedAt)"
+          node -e "const j=require('./data/hyperliquid-positions.json'); const s=j.sample.shards; console.log('shards', s?s.present+'/'+s.total+' missing:'+(s.missing.join(',')||'none'):'n/a', '| 429 events', j.sample.rateLimitEvents, '('+(100*j.sample.rateLimitEvents/Math.max(j.sample.sampledWallets,1)).toFixed(2)+'% of wallets attempted)')"
       - name: Commit leverage data bila berubah
         run: |
           git config user.name CoderMisaki
@@ -63,3 +106,6 @@ jobs:
           # latest main first so this push never clobbers it.
           git pull --rebase origin main || true
           git push || (git pull --rebase origin main && git push)
+      - name: Job summary
+        run: |
+          node -e "const fs=require('fs'); const j=JSON.parse(fs.readFileSync('./data/hyperliquid-positions.json','utf8')); const s=j.sample; const sh=s.shards||{}; const pct=(100*s.rateLimitEvents/Math.max(s.sampledWallets,1)).toFixed(2); const lines=['## Hyperliquid census '+j.generatedAt,'','- Wallets: '+s.sampledWallets+' attempted, '+s.walletsOk+' ok, '+s.walletsWithPositions+' with positions','- Positions: '+s.positionsTotal+' ('+s.positionsWithLiqPx+' with liqPx), notional $'+(s.totalNotionalUsd/1e6).toFixed(1)+'M','- Shards: '+(sh.present??'?')+'/'+(sh.total??'?')+' present, missing: '+((sh.missing||[]).join(',')||'none'),'- 429 events: '+s.rateLimitEvents+' ('+pct+'% of wallets attempted), errors: '+s.errors,'- History entries: '+j.history.length]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n')+'\n');"
