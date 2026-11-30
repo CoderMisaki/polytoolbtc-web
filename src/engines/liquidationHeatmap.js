@@ -92,6 +92,12 @@
  * RENDER: hanya sel band atas yang digambar (ambang adaptif, mulai 85%
  *   intensitas log — sel kecil di bawah ambang dibuang supaya heatmap
  *   terbaca sebagai beberapa blok tebal, bukan confetti).
+ *   Skala warna dijangkar maxIntensity — HANYA sel level harga nyata
+ *   (lane 4, F-05b): band histori ±31% adalah catch-all (semua posisi di
+ *   luar ±30% digabung satu band), jadi sel yang menerima dolar overflow
+ *   dikecualikan dari maxIntensity + klaster maks; dolarnya tetap di grid,
+ *   digambar dengan warna puncak bila di atas ambang, dan maksnya diungkap
+ *   di legend ("bucket ±31% ... tidak mematok skala warna").
  *
  * UMD: window.LiquidationHeatmap di browser, module.exports di Node
  * (inti murni — buildHlGrid/topClusters/sweepGrid — dipakai tes Node).
@@ -368,8 +374,15 @@
      * [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
      * lo, hi, levelHeight, buckets, coin, source, snapshotOnly,
      * historyEntries, dropped:{positions, positionsUsd, historyCells,
-     * historyUsd, historyEntries}} — supaya sweepGrid / topClusters /
-     * aggregateLevels / draw() lama tetap jalan tanpa perubahan bentuk.
+     * historyUsd, historyEntries},
+     * maxIntensityOverflow, overflowLong, overflowShort} — supaya sweepGrid
+     * / topClusters / aggregateLevels / draw() lama tetap jalan tanpa
+     * perubahan bentuk. maxIntensity HANYA dari sel non-overflow (F-05b,
+     * lane 4): band histori ±31% adalah catch-all, jadi sel yang menerima
+     * dolar overflow ditandai di overflowLong/Short (Uint8Array, indeks
+     * sama dengan grid) dan dikecualikan dari maxIntensity + klaster maks
+     * mode 'max'; dolarnya TETAP di grid + totals, dan sel catch-all
+     * terbesar dilaporkan di maxIntensityOverflow.
      * totals HANYA menghitung $ yang masuk grid (in-range); yang
      * digugurkan dilaporkan di `dropped`, bukan disembunyikan.
      * Satu sel = jumlah dolar posisi SAMPEL yang ke-liquid bila harga
@@ -386,7 +399,14 @@
             coin: String(opts.coin || '').toUpperCase(),
             source: 'hyperliquid-positions',
             snapshotOnly: true, historyEntries: 0,
-            dropped: { positions: 0, positionsUsd: 0, historyCells: 0, historyUsd: 0, historyEntries: 0 }
+            dropped: { positions: 0, positionsUsd: 0, historyCells: 0, historyUsd: 0, historyEntries: 0 },
+            // (F-05b, lane 4) Bucket catch-all histori ±31%: sel yang
+            // menerima dolar band overflow ditandai di overflowLong/
+            // overflowShort dan DIKECUALIKAN dari maxIntensity — sel itu
+            // tetap digambar (dolarnya nyata, di level tepi), tapi tidak
+            // boleh mematok skala warna/ambang. maxIntensityOverflow =
+            // sel catch-all terbesar, untuk diungkap di legend.
+            maxIntensityOverflow: 0, overflowLong: null, overflowShort: null
         };
         if (!(mark > 0)) return out;
         var lo = num(opts.lo, NaN), hi = num(opts.hi, NaN);
@@ -411,6 +431,8 @@
         var nCols = hist.length + 1;
         var longGrid = new Float64Array(nCols * levels);
         var shortGrid = new Float64Array(nCols * levels);
+        var ovfLong = new Uint8Array(nCols * levels);
+        var ovfShort = new Uint8Array(nCols * levels);
         var times = [];
         var maxI = 0, totL = 0, totS = 0, validHist = 0;
         function levelOf(price) {
@@ -438,8 +460,12 @@
                     var bp = hMark * (1 + band / 100);
                     var li = levelOf(bp);
                     if (li < 0) { out.dropped.historyCells++; out.dropped.historyUsd += bv; continue; }
+                    // Band overflow ±31% = catch-all (semua posisi di luar
+                    // ±30% digabung di satu band) — tandai selnya (F-05b).
+                    if (band <= HL_BAND_MIN || band >= HL_BAND_MAX) {
+                        (side === 'long' ? ovfLong : ovfShort)[b * levels + li] = 1;
+                    }
                     grid[b * levels + li] += bv;
-                    if (grid[b * levels + li] > maxI) maxI = grid[b * levels + li];
                     if (side === 'long') totL += bv; else totS += bv;
                 }
             }
@@ -462,15 +488,34 @@
                 var pli = levelOf(liq);
                 if (pli < 0) { out.dropped.positions++; out.dropped.positionsUsd += notional; continue; }
                 pgrid[sb * levels + pli] += notional;
-                if (pgrid[sb * levels + pli] > maxI) maxI = pgrid[sb * levels + pli];
                 if (pside === 'long') totL += notional; else totS += notional;
             }
         }
+        // (F-05b) maxIntensity HANYA dari sel NON-overflow (level harga
+        // nyata). Sel catch-all ±31% tidak mematok skala/ambang — nilainya
+        // tetap di grid + totals, dan maksnya dilaporkan terpisah di
+        // maxIntensityOverflow. Satu sel bisa menerima dolar overflow DAN
+        // non-overflow sekaligus — sel semacam itu ikut dikecualikan
+        // (konservatif: dolarnya tercampur catch-all). Bila semua sel
+        // bernilai adalah catch-all (degenerate), pakai maks keseluruhan
+        // sebagai jangkar supaya heatmap tetap tergambar.
+        var maxOv = 0;
+        for (var ci = 0; ci < nCols * levels; ci++) {
+            var lv = longGrid[ci], sv = shortGrid[ci];
+            if (ovfLong[ci]) { if (lv > maxOv) maxOv = lv; }
+            else if (lv > maxI) maxI = lv;
+            if (ovfShort[ci]) { if (sv > maxOv) maxOv = sv; }
+            else if (sv > maxI) maxI = sv;
+        }
+        if (!(maxI > 0) && maxOv > 0) maxI = maxOv;
         out.times = times;
         out.levelPrices = levelPrices;
         out.longGrid = longGrid;
         out.shortGrid = shortGrid;
         out.maxIntensity = maxI;
+        out.maxIntensityOverflow = maxOv;
+        out.overflowLong = ovfLong;
+        out.overflowShort = ovfShort;
         out.totals = { longUsd: totL, shortUsd: totS };
         out.lo = lo; out.hi = hi; out.levelHeight = levelHeight; out.buckets = nCols;
         out.snapshotOnly = validHist < 2;
@@ -486,14 +531,20 @@
      * posisi yang sama berkali-kali (satu posisi yang terbuka 2 jam
      * muncul di ~12 entri histori). 'sum' (default) = perilaku lama
      * untuk grid arus (dOI), yang tiap bucket-nya aliran berbeda. */
-    function aggregateLevels(grid, levels, mode) {
+    function aggregateLevels(grid, levels, mode, overflowMask) {
         var perLevel = new Float64Array(levels);
         if (!grid) return perLevel;
         var buckets = Math.floor(grid.length / levels);
         for (var b = 0; b < buckets; b++) {
             for (var l = 0; l < levels; l++) {
                 var v = grid[b * levels + l];
-                if (mode === 'max') { if (v > perLevel[l]) perLevel[l] = v; }
+                // (F-05b) Mode 'max' (jalur browser): sel catch-all ±31%
+                // bukan level harga nyata — jangan jadi klaster maks.
+                // Mode 'sum' (legacy/backtest) tetap menjumlah semua dolar.
+                if (mode === 'max') {
+                    if (overflowMask && overflowMask[b * levels + l]) continue;
+                    if (v > perLevel[l]) perLevel[l] = v;
+                }
                 else perLevel[l] += v;
             }
         }
@@ -517,21 +568,23 @@
         if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
         if (!(currentPrice > 0)) return out;
         var levels = gridObj.levelPrices.length;
-        var aggL = aggregateLevels(gridObj.longGrid, levels, mode);
-        var aggS = aggregateLevels(gridObj.shortGrid, levels, mode);
+        var aggL = aggregateLevels(gridObj.longGrid, levels, mode, gridObj.overflowLong);
+        var aggS = aggregateLevels(gridObj.shortGrid, levels, mode, gridObj.overflowShort);
         // Bucket tempat intensitas level itu paling besar — dipakai menjangkar
         // pill callout secara horizontal (di kolom waktu klasternya).
-        function peakTime(grid, level) {
+        function peakTime(grid, level, overflowMask) {
             var best = -1, bestV = 0;
             var buckets = Math.floor(grid.length / levels);
             for (var b = 0; b < buckets; b++) {
+                // (F-05b) Jangan jangkar pill ke kolom catch-all.
+                if (overflowMask && overflowMask[b * levels + level]) continue;
                 var v = grid[b * levels + level];
                 if (v > bestV) { bestV = v; best = b; }
             }
             if (best < 0 || !gridObj.times) return null;
             return gridObj.times[best];
         }
-        function topN(agg, grid, wantBelow) {
+        function topN(agg, grid, wantBelow, overflowMask) {
             var best = [];
             for (var l = 0; l < levels; l++) {
                 var p = gridObj.levelPrices[l];
@@ -540,13 +593,13 @@
                     if (range.minPrice != null && p < range.minPrice) continue;
                     if (range.maxPrice != null && p > range.maxPrice) continue;
                 }
-                best.push({ level: l, price: p, value: agg[l], time: peakTime(grid, l) });
+                best.push({ level: l, price: p, value: agg[l], time: peakTime(grid, l, overflowMask) });
             }
             best.sort(function (a, b) { return b.value - a.value; });
             return best.slice(0, count);
         }
-        var longs = topN(aggL, gridObj.longGrid, true);
-        var shorts = topN(aggS, gridObj.shortGrid, false);
+        var longs = topN(aggL, gridObj.longGrid, true, gridObj.overflowLong);
+        var shorts = topN(aggS, gridObj.shortGrid, false, gridObj.overflowShort);
         for (var i = 0; i < longs.length; i++) out.push({ side: 'long', price: longs[i].price, value: longs[i].value, level: longs[i].level, time: longs[i].time });
         for (var j = 0; j < shorts.length; j++) out.push({ side: 'short', price: shorts[j].price, value: shorts[j].value, level: shorts[j].level, time: shorts[j].time });
         return out;
@@ -577,13 +630,30 @@
             buckets: gridObj ? gridObj.buckets : 0, swept: 0,
             source: gridObj ? gridObj.source : null,
             coin: gridObj ? gridObj.coin : null,
-            snapshotOnly: gridObj ? gridObj.snapshotOnly : false
+            snapshotOnly: gridObj ? gridObj.snapshotOnly : false,
+            historyEntries: gridObj ? (gridObj.historyEntries || 0) : 0,
+            // (F-05a, lane 4) dropped DULU HILANG di sini — refresh()
+            // mengganti S.grid dengan hasil sweep, jadi legend tidak bisa
+            // lagi membaca angka posisi ter-drop. Salin apa adanya.
+            dropped: gridObj && gridObj.dropped ? {
+                positions: gridObj.dropped.positions || 0,
+                positionsUsd: gridObj.dropped.positionsUsd || 0,
+                historyCells: gridObj.dropped.historyCells || 0,
+                historyUsd: gridObj.dropped.historyUsd || 0,
+                historyEntries: gridObj.dropped.historyEntries || 0
+            } : { positions: 0, positionsUsd: 0, historyCells: 0, historyUsd: 0, historyEntries: 0 },
+            // (F-05b) Mask overflow ikut disalin — skala pasca-sweep tetap
+            // tidak dipatok sel catch-all.
+            maxIntensityOverflow: gridObj ? (gridObj.maxIntensityOverflow || 0) : 0,
+            overflowLong: gridObj && gridObj.overflowLong ? gridObj.overflowLong.slice() : null,
+            overflowShort: gridObj && gridObj.overflowShort ? gridObj.overflowShort.slice() : null
         };
         if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
         if (!Array.isArray(path) || path.length === 0) {
             out.longGrid = gridObj.longGrid.slice();
             out.shortGrid = gridObj.shortGrid.slice();
             out.maxIntensity = gridObj.maxIntensity;
+            out.maxIntensityOverflow = gridObj.maxIntensityOverflow || 0;
             return out;
         }
         var levels = gridObj.levelPrices.length;
@@ -610,7 +680,7 @@
         }
         var newLong = gridObj.longGrid.slice();
         var newShort = gridObj.shortGrid.slice();
-        var swept = 0, newMax = 0;
+        var swept = 0, newMax = 0, newMaxOv = 0;
         for (var bIdx = 0; bIdx < buckets; bIdx++) {
             var idx = firstAfter(gridObj.times[bIdx]);
             if (idx >= n) continue; // belum ada harga setelah sel terbentuk
@@ -628,13 +698,22 @@
                 }
             }
         }
+        // (F-05b) Hitung ulang jangkar skala dari sel non-overflow yang
+        // tersisa; sel catch-all dihitung terpisah (fallback degenerate
+        // sama seperti buildHlGrid).
         for (var k = 0; k < newLong.length; k++) {
-            if (newLong[k] > newMax) newMax = newLong[k];
-            if (newShort[k] > newMax) newMax = newShort[k];
+            var ovL = out.overflowLong && out.overflowLong[k];
+            var ovS = out.overflowShort && out.overflowShort[k];
+            if (ovL) { if (newLong[k] > newMaxOv) newMaxOv = newLong[k]; }
+            else if (newLong[k] > newMax) newMax = newLong[k];
+            if (ovS) { if (newShort[k] > newMaxOv) newMaxOv = newShort[k]; }
+            else if (newShort[k] > newMax) newMax = newShort[k];
         }
+        if (!(newMax > 0) && newMaxOv > 0) newMax = newMaxOv;
         out.longGrid = newLong;
         out.shortGrid = newShort;
         out.maxIntensity = newMax;
+        out.maxIntensityOverflow = newMaxOv;
         out.swept = swept;
         return out;
     }
@@ -918,6 +997,8 @@
                 lastCandleKey: '',
                 lastCandleClose: 0,
                 ro: null,
+                jumpObs: null,     // observer tombol "kembali ke live"
+                jumpBtn: null,     // node tombol yang sedang diobservasi
                 attached: false
             };
 
@@ -974,11 +1055,22 @@
 
             /* ---------- DOM overlay ---------- */
 
+            // (F-01, lane 4) main.js changeConfig() me-reset chart dengan
+            // replaceChildren() pada #main-chart — semua node overlay
+            // (canvas/toggle/pill/chips) DIHANCURKAN, tapi referensi S.*
+            // tetap truthy sehingga guard lama `if (!S.canvas)` tidak
+            // pernah membuat ulang. Cek keterikatan ke dokumen, bukan
+            // sekadar keberadaan referensi.
+            function domGone(node) {
+                if (!node) return true;
+                try { return !document.contains(node); } catch (e) { return false; }
+            }
+
             function ensureDom() {
                 var main = el('main-chart');
                 var rsi = el('rsi-chart');
                 if (!main) return false;
-                if (!S.canvas) {
+                if (domGone(S.canvas)) {
                     var cv = document.createElement('canvas');
                     cv.id = 'liq-heatmap-canvas';
                     cv.setAttribute('aria-hidden', 'true');
@@ -986,7 +1078,7 @@
                     S.ctx = cv.getContext('2d');
                     main.insertBefore(cv, main.firstChild);
                 }
-                if (!S.toggleEl) {
+                if (domGone(S.toggleEl)) {
                     var btn = makeEl('button', 'liq-toggle', '');
                     btn.type = 'button';
                     btn.id = 'liq-toggle';
@@ -1000,7 +1092,15 @@
                     S.toggleEl = btn;
                     main.appendChild(btn);
                 }
-                if (!S.pillShortEl) {
+                if (domGone(S.pillShortEl) || domGone(S.pillLongEl) || domGone(S.chipsEl)) {
+                    // Buat ulang ketiganya sekaligus: ketiganya anak
+                    // #main-chart yang sama — bila satu detached, ketiganya
+                    // sudah dihancurkan reset yang sama. Node lama yang
+                    // masih menempel (bila ada) dibuang dulu supaya tidak
+                    // ada id ganda.
+                    [S.pillShortEl, S.pillLongEl, S.chipsEl].forEach(function (n) {
+                        try { if (n && n.parentNode) n.parentNode.removeChild(n); } catch (e) {}
+                    });
                     S.pillShortEl = makeEl('div', 'liq-pill liq-pill-short is-hidden', '');
                     S.pillShortEl.id = 'liq-pill-short';
                     main.appendChild(S.pillShortEl);
@@ -1011,7 +1111,11 @@
                     S.chipsEl.id = 'liq-hl-chips';
                     main.appendChild(S.chipsEl);
                 }
-                if (!S.legendEl && rsi && rsi.parentNode) {
+                // Legend hidup sebagai sibling #rsi-chart (bukan anaknya),
+                // jadi replaceChildren() #rsi-chart tidak menghancurkannya
+                // — tapi tetap cek keterikatan supaya tahan terhadap reset
+                // layout lain di masa depan.
+                if (domGone(S.legendEl) && rsi && rsi.parentNode) {
                     var leg = makeEl('div', 'liq-legend', '');
                     leg.id = 'liq-legend';
                     rsi.parentNode.insertBefore(leg, rsi);
@@ -1088,9 +1192,14 @@
                 // Tombol "kembali ke live" situs (chart-jump-right, kiri atas,
                 // z-index 35) menutupi toggle saat muncul (user pan menjauhi
                 // live edge) — geser toggle ke bawah saat tombol itu tampil.
+                // (F-01) Tombol itu ikut dihancurkan replaceChildren() dan
+                // dibuat ulang — observer lama mengawasi node detached, jadi
+                // amati ulang bila node-nya berganti.
                 try {
                     var jumpBtn = document.getElementById('chart-jump-right');
-                    if (jumpBtn && typeof MutationObserver !== 'undefined' && !S.jumpObs) {
+                    if (jumpBtn && typeof MutationObserver !== 'undefined' && (!S.jumpObs || S.jumpBtn !== jumpBtn)) {
+                        try { if (S.jumpObs) S.jumpObs.disconnect(); } catch (e0) {}
+                        S.jumpBtn = jumpBtn;
                         var syncTogglePos = function () {
                             try {
                                 if (!S.toggleEl) return;
@@ -1161,20 +1270,79 @@
 
             // Rentang harga yang sedang terlihat di chart (LWC priceScale),
             // supaya klaster maks + pill-nya selalu duduk di garis yang
-            // terlihat. Fallback: ±5% dari harga saat ini.
+            // terlihat. (F-02, lane 4) priceScale().getVisibleRange()
+            // TIDAK ADA di LWC 4.1.1 (hanya time scale yang punya
+            // getVisibleRange — Lane 3: grep bundle + probe CDP). Rentang
+            // diturunkan dari API yang ADA:
+            //  (1) SERIES API cs.coordinateToPrice() di tepi plot (eksak;
+            //      AWAS: priceScale().coordinateToPrice TIDAK ADA — yang
+            //      punya coordinateToPrice adalah series-nya sendiri,
+            //      dibuktikan probe CDP lane 4);
+            //  (2) timeScale().getVisibleRange() + high/low candle di
+            //      jendela itu (+padding 2%);
+            //  (3) high/low semua candle yang diketahui (+padding 2%);
+            //  (4) fallback terakhir ±5% dari harga saat ini.
             function visiblePriceRange(px) {
                 try {
                     var cs = getCandleSeries();
-                    if (cs && typeof cs.priceScale === 'function') {
-                        var ps = cs.priceScale();
-                        if (ps && typeof ps.getVisibleRange === 'function') {
-                            var r = ps.getVisibleRange();
-                            if (r && Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from) {
-                                return { minPrice: r.from, maxPrice: r.to };
+                    var c = getChart();
+                    if (cs && c && typeof cs.coordinateToPrice === 'function') {
+                        var main = el('main-chart');
+                        var ph = 0;
+                        if (main && main.clientHeight > 0) {
+                            var tsh = 0;
+                            try { tsh = c.timeScale().height() || 0; } catch (e0) {}
+                            ph = main.clientHeight - tsh;
+                        }
+                        if (ph > 0) {
+                            var pTop = cs.coordinateToPrice(0);
+                            var pBot = cs.coordinateToPrice(ph);
+                            if (Number.isFinite(pTop) && Number.isFinite(pBot) && pTop > pBot) {
+                                return { minPrice: pBot, maxPrice: pTop };
                             }
                         }
                     }
-                } catch (e) { /* fallback di bawah */ }
+                } catch (e) { /* jatuh ke fallback candle */ }
+                try {
+                    var rows = null;
+                    if (Array.isArray(S.sweepPath) && S.sweepPath.length > 0) rows = S.sweepPath;
+                    else {
+                        var pc = pickCandles();
+                        if (pc) rows = pc.map(function (k) { return { t: k.time, lo: k.low, hi: k.high }; });
+                    }
+                    if (rows && rows.length > 0) {
+                        var from = null, to = null;
+                        try {
+                            var cc = getChart();
+                            if (cc && typeof cc.timeScale === 'function') {
+                                var vr = cc.timeScale().getVisibleRange();
+                                if (vr && Number.isFinite(vr.from) && Number.isFinite(vr.to) && vr.to > vr.from) {
+                                    from = vr.from; to = vr.to;
+                                }
+                            }
+                        } catch (e1) {}
+                        var mn = Infinity, mx = -Infinity, n = 0;
+                        for (var i = 0; i < rows.length; i++) {
+                            var r = rows[i] || {};
+                            if (from != null && (r.t < from || r.t > to)) continue;
+                            if (Number.isFinite(r.lo) && r.lo < mn) mn = r.lo;
+                            if (Number.isFinite(r.hi) && r.hi > mx) mx = r.hi;
+                            n++;
+                        }
+                        if (n === 0) { // jendela terlihat tak berisi candle — pakai semua
+                            mn = Infinity; mx = -Infinity;
+                            for (var j = 0; j < rows.length; j++) {
+                                var r2 = rows[j] || {};
+                                if (Number.isFinite(r2.lo) && r2.lo < mn) mn = r2.lo;
+                                if (Number.isFinite(r2.hi) && r2.hi > mx) mx = r2.hi;
+                            }
+                        }
+                        if (px > 0) { if (px < mn) mn = px; if (px > mx) mx = px; }
+                        if (Number.isFinite(mn) && Number.isFinite(mx) && mx > mn) {
+                            return { minPrice: mn * 0.98, maxPrice: mx * 1.02 };
+                        }
+                    }
+                } catch (e2) { /* fallback terakhir */ }
                 if (px > 0) return { minPrice: px * 0.95, maxPrice: px * 1.05 };
                 return null;
             }
@@ -1299,6 +1467,10 @@
                 S.clusterLines = [];
                 if (!S.visible || !Array.isArray(S.clusters)) return;
                 S.clusters.forEach(function (cl) {
+                    // (F-04) Jangan gambar garis untuk klaster $0 — pill-nya
+                    // saja sudah disembunyikan placePill(); garis tanpa
+                    // label (HYPE/NEAR $0/$0) hanya membingungkan.
+                    if (!(cl.value > 0)) return;
                     try {
                         var ln = cs.createPriceLine({
                             price: cl.price,
@@ -1404,6 +1576,13 @@
 
             function draw() {
                 if (!S.visible || !S.canvas || !S.ctx) return;
+                // (F-01) Self-heal: bila reset chart menghancurkan canvas
+                // di antara dua frame (attachChart belum terpanggil lagi),
+                // buat ulang overlay di sini sebelum menggambar ke node
+                // detached yang tak terlihat.
+                try {
+                    if (!document.contains(S.canvas) && !ensureDom()) return;
+                } catch (e) { /* non-fatal */ }
                 var c = getChart();
                 var cs = getCandleSeries();
                 if (!c || !cs) return;
@@ -1750,13 +1929,15 @@
                     return;
                 }
                 if (S.status === 'ok' && S.grid) {
-                    var maxCl = null;
-                    if (Array.isArray(S.clusters)) {
-                        for (var i = 0; i < S.clusters.length; i++) {
-                            if (!maxCl || S.clusters[i].value > maxCl.value) maxCl = S.clusters[i];
-                        }
-                    }
-                    var maxLabel = maxCl ? formatUsdCompact(maxCl.value) : '$0';
+                    // (F-03, lane 4) Kedua label skala memakai SATU basis:
+                    // maxIntensity grid — jangkar skala warna yang sama
+                    // dengan ambang gambar (S.renderThresholdUsd). Dulu
+                    // label kanan memakai klaster maks dalam rentang pill
+                    // (basis berbeda) — di ETH terbalik: "≥ 85% · $1,28 jt
+                    // … ≤ 100% · $133,8 rb" (min > maks). Klaster maks
+                    // tetap tampil di pill, bukan di bar skala.
+                    var maxLabel = (S.grid.maxIntensity > 0)
+                        ? formatUsdCompact(S.grid.maxIntensity) : '$0';
                     var thrPct = Math.round((S.renderThreshold || 0.85) * 100);
                     var thrUsd = formatUsdCompact(S.renderThresholdUsd || 0);
                     // TIDAK ada lagi "Model 1": grid ini BUKAN estimasi dari
@@ -1792,10 +1973,38 @@
                         exclTxt = ' · ' + pos.sample.positionsExcludedNoLiqPx + ' dari ' + exclTot +
                             ' posisi tanpa liquidationPx (tidak masuk grid)';
                     }
+                    // (F-05a, lane 4) Ungkap yang tidak masuk grid: posisi
+                    // snapshot yang liqPx-nya di luar jendela ±35%, dan sel
+                    // histori di luar jendela. Angka-angka ini dihitung
+                    // buildHlGrid (grid.dropped) — dulu hilang karena
+                    // sweepGrid tidak menyalinnya (diperbaiki lane 4).
+                    var dropTxt = '';
+                    if (S.grid && S.grid.dropped) {
+                        var dr = S.grid.dropped;
+                        if (dr.positions > 0) {
+                            dropTxt += ' · ' + dr.positions + ' posisi (' +
+                                formatUsdCompact(dr.positionsUsd) +
+                                ') di luar jendela ±35% (tidak masuk grid)';
+                        }
+                        if (dr.historyCells > 0) {
+                            dropTxt += ' · ' + dr.historyCells + ' sel histori (' +
+                                formatUsdCompact(dr.historyUsd) +
+                                ') di luar jendela (tidak masuk grid)';
+                        }
+                    }
+                    // (F-05b) Bucket catch-all ±31% tidak lagi mematok skala
+                    // warna (maxIntensity mengecualikannya) — ungkapkan
+                    // maksnya supaya tidak ada penjangkaran diam-diam.
+                    var ovfTxt = '';
+                    if (S.grid && S.grid.maxIntensityOverflow > 0) {
+                        ovfTxt = ' · bucket ±31% (catch-all) ' +
+                            formatUsdCompact(S.grid.maxIntensityOverflow) +
+                            ' tidak mematok skala warna';
+                    }
                     var tip = 'Posisi nyata Hyperliquid: tiap sel = jumlah dolar posisi sampel yang terlikuidasi bila harga menyentuh level itu. Sampel, bukan sensus — angka = porsi Hyperliquid saja, bukan seluruh market ' + S.base + '. Kolom = histori 10 menit + snapshot saat ini di kanan. Hanya klaster di atas ambang ' + thrPct + '% yang digambar.';
                     leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(tip) + '">Peta Panas Likuidasi · Hyperliquid — posisi nyata</span>'
                         + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
-                        + '<span class="liq-legend-meta">Hyperliquid — posisi nyata (sampel ' + nW + ' wallet / ' + nP + ' posisi, ' + escapeHtml(meth) + ', diperbarui ' + escapeHtml(upd) + ') · Angka = porsi Hyperliquid saja, bukan seluruh market ' + escapeHtml(S.base) + slTxt + snapTxt + exclTxt + '</span>';
+                        + '<span class="liq-legend-meta">Hyperliquid — posisi nyata (sampel ' + nW + ' wallet / ' + nP + ' posisi, ' + escapeHtml(meth) + ', diperbarui ' + escapeHtml(upd) + ') · Angka = porsi Hyperliquid saja, bukan seluruh market ' + escapeHtml(S.base) + slTxt + snapTxt + exclTxt + dropTxt + ovfTxt + '</span>';
                     return;
                 }
                 leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
@@ -1957,7 +2166,10 @@
                         coinCovered: !!S.coinCovered,
                         posSnapshotOnly: !!S.posSnapshotOnly,
                         gridSource: 'hyperliquid-positions',
-                        gridDropped: (S.grid && S.grid.dropped) ? S.grid.dropped : null
+                        gridDropped: (S.grid && S.grid.dropped) ? S.grid.dropped : null,
+                        // (F-05b) Jangkar skala warna + maks catch-all ±31%.
+                        gridMaxIntensity: (S.grid && S.grid.maxIntensity) || 0,
+                        gridMaxIntensityOverflow: (S.grid && S.grid.maxIntensityOverflow) || 0
                     };
                 },
                                 // exposed for tests

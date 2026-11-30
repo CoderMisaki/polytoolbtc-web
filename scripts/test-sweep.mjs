@@ -120,5 +120,31 @@ check('C: top short pindah dari 59.792', !topC || Math.abs(topC.price - levelCen
 check('D: grid asli utuh (sel long 16 jt)', Math.abs(cellValue(grid, 0, LONG_BAND_PX).long - 16e6) < 1);
 check('D: grid asli utuh (max 16 jt)', Math.abs(grid.maxIntensity - 16e6) < 1);
 
+/* ---------- E: sweep mempertahankan dropped + overflow (lane 4, F-05) ---------- */
+// Jendela default mark ±35% (39000–81000) supaya band ±31% masuk grid.
+const gridE = E.buildHlGrid({
+    coin: 'BTC',
+    positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }, { liqPx: 20000, notionalUsd: 7e6 }], short: [] },
+    history: [
+        { t: T0 + 10 * 600, markPx: 60000, long: { '-2': 16e6, '-31': 100e6 }, short: { '31': 50e6 } }
+    ],
+    markPrice: 60000, lo: 39000, hi: 81000,
+    snapshotTime: T0 + 95 * 600
+});
+check('E: dropped posisi snapshot tercatat (1 posisi / 7 jt)', gridE.dropped.positions === 1 && Math.abs(gridE.dropped.positionsUsd - 7e6) < 1,
+    JSON.stringify(gridE.dropped));
+check('E: maxIntensity 16 jt, maxIntensityOverflow 100 jt', Math.abs(gridE.maxIntensity - 16e6) < 1 && Math.abs(gridE.maxIntensityOverflow - 100e6) < 1,
+    'max=' + gridE.maxIntensity + ' maxOv=' + gridE.maxIntensityOverflow);
+const sweptE0 = E.sweepGrid(gridE, pathA);
+check('E: sweep tanpa sapuan mempertahankan dropped + overflow + max',
+    sweptE0.dropped.positions === 1 && Math.abs(sweptE0.maxIntensity - 16e6) < 1 &&
+    Math.abs(sweptE0.maxIntensityOverflow - 100e6) < 1 && sweptE0.overflowLong[2] === 1,
+    'dropped=' + JSON.stringify(sweptE0.dropped) + ' max=' + sweptE0.maxIntensity + ' maxOv=' + sweptE0.maxIntensityOverflow);
+const sweptE1 = E.sweepGrid(gridE, [{ t: T0 + 11 * 600, lo: 58000, hi: 59000 }]);
+check('E: sapu sel nyata 16 jt -> maxIntensity 1 jt (snapshot), overflow tetap 100 jt, dropped tetap 1',
+    Math.abs(sweptE1.maxIntensity - 1e6) < 1 && Math.abs(sweptE1.maxIntensityOverflow - 100e6) < 1 &&
+    sweptE1.dropped.positions === 1,
+    'max=' + sweptE1.maxIntensity + ' maxOv=' + sweptE1.maxIntensityOverflow + ' dropped=' + JSON.stringify(sweptE1.dropped));
+
 console.log(failures === 0 ? '\nSEMUA TES LOLOS' : '\n' + failures + ' TES GAGAL');
 process.exit(failures === 0 ? 0 : 1);

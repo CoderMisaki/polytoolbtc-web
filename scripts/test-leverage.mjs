@@ -259,6 +259,67 @@ check('history < 2 entri -> snapshotOnly (1 entri: 2 kolom; 0 entri: 1 kolom)',
     g1.snapshotOnly === true && g1.buckets === 2 && g0.snapshotOnly === true && g0.buckets === 1,
     'g1=' + g1.buckets + '/' + g1.snapshotOnly + ' g0=' + g0.buckets + '/' + g0.snapshotOnly);
 
+/* ---------- 5b. Band overflow ±31% di DALAM jendela (lane 4, F-05b) ---------- */
+// Jendela default mark ±35% (39000–81000): band -31% (41400) dan +31%
+// (78600) MASUK grid — inilah kasus produksi Lane 3 (sel $109,75 jt /
+// $60,49 jt mematok skala). Aturan lane 4: dolar catch-all TETAP di grid
+// + totals, tapi DIKECUALIKAN dari maxIntensity + klaster maks 'max'.
+const ovfGrid = E.buildHlGrid({
+    coin: 'BTC',
+    positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }], short: [] },
+    history: [
+        { t: T0, markPx: 60000, long: { '-2': 16e6, '-31': 100e6 }, short: { '31': 50e6 } }
+    ],
+    markPrice: 60000, snapshotTime: T0 + 600
+});
+const OVF_LH = (81000 - 39000) / 48; // 875
+const ovfLongLevel = Math.floor((41400 - 39000) / OVF_LH); // 2
+const ovfShortLevel = Math.floor((78600 - 39000) / OVF_LH); // 45
+check('overflow: sel catch-all tetap di grid (long -31% = 100 jt, short +31% = 50 jt)',
+    approx(ovfGrid.longGrid[ovfLongLevel], 100e6, 1) &&
+    approx(ovfGrid.shortGrid[ovfShortLevel], 50e6, 1),
+    'long=' + ovfGrid.longGrid[ovfLongLevel] + ' short=' + ovfGrid.shortGrid[ovfShortLevel]);
+check('overflow: maxIntensity 16 jt (bukan 100 jt — catch-all dikecualikan)',
+    approx(ovfGrid.maxIntensity, 16e6, 1), 'max=' + ovfGrid.maxIntensity);
+check('overflow: maxIntensityOverflow 100 jt (sel catch-all terbesar, terungkap)',
+    approx(ovfGrid.maxIntensityOverflow, 100e6, 1), 'maxOv=' + ovfGrid.maxIntensityOverflow);
+check('overflow: totals tetap hitung dolar catch-all (long 117 jt, short 50 jt)',
+    approx(ovfGrid.totals.longUsd, 117e6, 1) && approx(ovfGrid.totals.shortUsd, 50e6, 1),
+    'long=' + ovfGrid.totals.longUsd + ' short=' + ovfGrid.totals.shortUsd);
+check('overflow: mask menandai sel catch-all (dan hanya itu)',
+    ovfGrid.overflowLong[ovfLongLevel] === 1 && ovfGrid.overflowShort[ovfShortLevel] === 1 &&
+    ovfGrid.overflowLong[22] === 0 && ovfGrid.overflowShort[22] === 0,
+    'maskLong[2]=' + ovfGrid.overflowLong[ovfLongLevel] + ' maskShort[45]=' + ovfGrid.overflowShort[ovfShortLevel]);
+const ovfTopMax = E.topClusters(ovfGrid, 60000, 1, null, 'max');
+const ovfTopSum = E.topClusters(ovfGrid, 60000, 1);
+check("overflow: klaster 'max' long 16 jt (bukan 100 jt); short 0 (satu-satunya sel short adalah catch-all)",
+    approx(ovfTopMax.find((c) => c.side === 'long').value, 16e6, 1) &&
+    ovfTopMax.find((c) => c.side === 'short').value === 0,
+    'max=' + JSON.stringify(ovfTopMax));
+check("overflow: klaster 'sum' (legacy) tetap melihat catch-all (long 100 jt) — perbedaan didokumentasikan",
+    approx(ovfTopSum.find((c) => c.side === 'long').value, 100e6, 1),
+    'sum=' + JSON.stringify(ovfTopSum));
+// sweepGrid: dropped + overflow + maxIntensityOverflow harus bertahan.
+const ovfGridDropped = E.buildHlGrid({
+    coin: 'BTC',
+    positions: { long: [{ liqPx: 59000, notionalUsd: 1e6 }, { liqPx: 20000, notionalUsd: 7e6 }], short: [] },
+    history: [
+        { t: T0, markPx: 60000, long: { '-2': 16e6, '-31': 100e6 }, short: { '31': 50e6 } }
+    ],
+    markPrice: 60000, snapshotTime: T0 + 1800
+});
+const ovfSwept0 = E.sweepGrid(ovfGridDropped, []);
+check('overflow+sweep: path kosong menyalin dropped + overflow + maxIntensity',
+    ovfSwept0.dropped.positions === 1 && approx(ovfSwept0.dropped.positionsUsd, 7e6, 1) &&
+    approx(ovfSwept0.maxIntensity, 16e6, 1) && approx(ovfSwept0.maxIntensityOverflow, 100e6, 1) &&
+    ovfSwept0.overflowLong[ovfLongLevel] === 1,
+    'dropped=' + JSON.stringify(ovfSwept0.dropped) + ' max=' + ovfSwept0.maxIntensity + ' maxOv=' + ovfSwept0.maxIntensityOverflow);
+const ovfSwept1 = E.sweepGrid(ovfGridDropped, [{ t: T0 + 600, lo: 58000, hi: 59000 }]);
+check('overflow+sweep: sel nyata 16 jt tersapu -> maxIntensity 1 jt (snapshot), maxIntensityOverflow tetap 100 jt',
+    approx(ovfSwept1.maxIntensity, 1e6, 1) && approx(ovfSwept1.maxIntensityOverflow, 100e6, 1) &&
+    ovfSwept1.dropped.positions === 1,
+    'max=' + ovfSwept1.maxIntensity + ' maxOv=' + ovfSwept1.maxIntensityOverflow + ' dropped=' + JSON.stringify(ovfSwept1.dropped));
+
 /* ---------- 6. End-to-end fixture (BTC) ---------- */
 const btcMark = fresh.markPrices.BTC;
 const btcGrid = E.buildHlGrid({
