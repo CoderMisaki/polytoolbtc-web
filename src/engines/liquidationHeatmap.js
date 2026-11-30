@@ -2039,16 +2039,46 @@
                 return { left: 8, top: 8, right: 52, bottom: 52 };
             }
 
-            // Hindari toggle HANYA dengan geser horizontal: top pill
-            // TIDAK PERNAH diubah — pusat vertikal pill harus tetap di
-            // garisnya.
-            function slideRightOfToggle(rect, el, plotW) {
-                var tr = toggleRect();
-                if (!rectsOverlap(rect, tr, 0)) return;
-                var nl = tr.right + 6;
-                nl = Math.max(4, Math.min(nl, Math.max(4, plotW - rect.width - 4)));
-                rect.left = nl; rect.right = nl + rect.width;
-                el.style.left = nl + 'px';
+            // Tombol "kembali ke live" situs (chart-jump-right, kiri
+            // atas 12,12,36x36, z-index 35 — DI ATAS pill): hanya tampil
+            // saat chart dijauhi live edge (class 'show'). Kotaknya
+            // dihitung dari bounding rect relatif ke #main-chart supaya
+            // tidak bergantung pada offsetParent.
+            function jumpRect() {
+                try {
+                    var btn = document.getElementById('chart-jump-right');
+                    var main = el('main-chart');
+                    if (!btn || !main) return null;
+                    if (!btn.classList || !btn.classList.contains('show')) return null;
+                    var br = btn.getBoundingClientRect();
+                    var mr = main.getBoundingClientRect();
+                    if (!(br.width > 0) || !(br.height > 0)) return null;
+                    return { left: br.left - mr.left, top: br.top - mr.top,
+                        right: br.right - mr.left, bottom: br.bottom - mr.top };
+                } catch (e) { return null; }
+            }
+
+            // Hindari toggle + tombol jump HANYA dengan geser horizontal:
+            // top pill TIDAK PERNAH diubah — pusat vertikal pill harus
+            // tetap di garisnya. Diulang max 3x karena geser dari satu
+            // rintangan bisa mendarat di rintangan lain.
+            function slideRightOfObstacles(rect, el, plotW) {
+                for (var k = 0; k < 3; k++) {
+                    var obs = [toggleRect()];
+                    var jr = jumpRect();
+                    if (jr) obs.push(jr);
+                    var hit = null;
+                    for (var i = 0; i < obs.length; i++) {
+                        if (rectsOverlap(rect, obs[i], 0)) {
+                            if (!hit || obs[i].right > hit.right) hit = obs[i];
+                        }
+                    }
+                    if (!hit) return;
+                    var nl = hit.right + 6;
+                    nl = Math.max(4, Math.min(nl, Math.max(4, plotW - rect.width - 4)));
+                    rect.left = nl; rect.right = nl + rect.width;
+                    el.style.left = nl + 'px';
+                }
             }
 
             function positionOverlays(c, cs) {
@@ -2104,10 +2134,10 @@
                         nl = lower.right + 6;
                         if (nl + upper.width <= plotW - 4) { moveH(upper, upperEl, nl); done = true; }
                     }
-                    // Stagger horizontal bisa mendorong pill ke toggle —
-                    // periksa ulang (tetap tanpa ubah top).
-                    if (shortRect) slideRightOfToggle(shortRect, S.pillShortEl, plotW);
-                    if (longRect) slideRightOfToggle(longRect, S.pillLongEl, plotW);
+                    // Stagger horizontal bisa mendorong pill ke toggle /
+                    // tombol jump — periksa ulang (tetap tanpa ubah top).
+                    if (shortRect) slideRightOfObstacles(shortRect, S.pillShortEl, plotW);
+                    if (longRect) slideRightOfObstacles(longRect, S.pillLongEl, plotW);
                 }
                 var pillRects = [];
                 if (shortRect) pillRects.push(shortRect);
@@ -2176,9 +2206,10 @@
                 pillEl.style.right = '';
                 var rect = { left: left, top: top, width: w, height: h,
                     right: left + w, bottom: top + h };
-                // Toggle dihindari dengan geser ke kanan sepanjang garis —
-                // top TIDAK PERNAH diubah (lihat slideRightOfToggle).
-                slideRightOfToggle(rect, pillEl, plotW);
+                // Toggle + tombol jump dihindari dengan geser ke kanan
+                // sepanjang garis — top TIDAK PERNAH diubah (lihat
+                // slideRightOfObstacles).
+                slideRightOfObstacles(rect, pillEl, plotW);
                 return rect;
             }
 
