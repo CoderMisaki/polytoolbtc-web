@@ -1,0 +1,1355 @@
+/* src/engines/liquidationHeatmap.js — Peta Panas Likuidasi (estimasi) di chart.
+ *
+ * Meniru tampilan Coinglass "Peta Panas Likuidasi" (candles + heatmap di
+ * belakangnya, callout klaster long/short maks) dengan data PUBLIK GRATIS —
+ * TANPA API Coinglass (heatmap-nya hanya ada di plan Professional $879/bln).
+ *
+ * MODEL (asumsi — dibaca sebelum memakai angka ini untuk trading):
+ *   - Sumber: Binance Futures (primer) dengan fallback Bybit bila fapi
+ *     diblokir/geoblock di jaringan user; Hyperliquid untuk garis likuidasi
+ *     PASTI wallet bandar (data asli, bukan estimasi).
+ *   - Jendela 24 jam, bucket 15 menit (96 bucket), 48 level harga.
+ *   - Entri diinferensi: bila open interest (OI) NAIK sebesar dOI saat harga
+ *     di level P, dianggap ada posisi baru masuk di dekat P (harga entry =
+ *     close bucket itu). Sisi long/short dibagi pakai rasio long/short.
+ *   - Distribusi leverage (ASUMSI — tidak ada sumber publik yang merilis
+ *     distribusi leverage semua trader):
+ *         5x:15%  10x:30%  20x:30%  50x:20%  100x:5%
+ *   - Harga likuidasi long  = P * (1 - 1/L + mm), short = P * (1 + 1/L - mm),
+ *     mm = maintenance margin 0,5%. Cross margin, tanpa biaya/funding.
+ *   - Kenaikan OI saja yang dihitung; PENURUNAN OI (posisi tutup) diabaikan —
+ *     penyederhanaan yang diketahui: klaster lama tidak "dihapus" saat
+ *     posisinya sudah tutup. Intensitas = model output, BUKAN jumlah dolar
+ *     likuidasi yang pasti terjadi (sama seperti peringatan Coinglass).
+ *   - Angka turunan SELALU dilabeli "estimasi" di UI; yang dilabeli data asli
+ *     hanya: harga likuidasi wallet Hyperliquid (liquidationPx) dan event
+ *     likuidasi nyata dari stream forceOrder.
+ *
+ * VALIDASI: estimator ini di-backtest di scripts/liquidation-backtest.mjs
+ * terhadap tape likuidasi nyata (OKX, 24 jam terakhir — batas tape publik).
+ * Lihat hasil di scripts/liquidation-backtest-result.json sebelum percaya
+ * angka klasternya. Hasil 30 Nov 2026 (Bybit 7 hari + tape OKX ~21 jam):
+ *   tape OKX (likuidasi nyata, n=31): model hit 45,2% vs baseline acak
+ *   28,6%, median err $76 (0,13%). Proxy OI-drop 7 hari (n=348): model
+ *   18,4% vs baseline 19,7% (ambang $30 jt) — TIDAK lebih baik dari acak.
+ *   Kesimpulan jujur: estimator BELUM TERBUKTI lebih baik dari level acak
+ *   dalam memprediksi klaster likuidasi. Heatmap memvisualisasikan ESTIMASI
+ *   $ at risk, BUKAN prediksi likuidasi.
+ *
+ * UMD: window.LiquidationHeatmap di browser, module.exports di Node
+ * (inti murni — buildIntensityGrid/topClusters — dipakai backtest).
+ */
+(function (root, factory) {
+    var api = factory(root);
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    if (root) root.LiquidationHeatmap = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
+    'use strict';
+
+    /* ============================ INTI MURNI ============================ */
+
+    // Distribusi leverage (ASUMSI — lihat header). Bobot harus berjumlah 1.
+    var LEVERAGE_MIX = [
+        { lev: 5, w: 0.15 },
+        { lev: 10, w: 0.30 },
+        { lev: 20, w: 0.30 },
+        { lev: 50, w: 0.20 },
+        { lev: 100, w: 0.05 }
+    ];
+    var MAINTENANCE_MARGIN = 0.005; // 0,5%
+    var BUCKETS_24H = 96;            // 24 jam / 15 menit
+    var PRICE_LEVELS = 48;            // level harga di grid
+    var BUCKET_MS = 15 * 60 * 1000;
+
+    function num(v, dflt) {
+        var n = Number(v);
+        return Number.isFinite(n) ? n : (dflt || 0);
+    }
+
+    /**
+     * Harga likuidasi sebuah posisi. `side`: 'long' | 'short'.
+     * Cross margin, tak ada funding/biaya. mm = maintenance margin.
+     */
+    function liquidationPrice(entry, lev, side, mm) {
+        if (!(entry > 0) || !(lev > 0)) return NaN;
+        var m = (mm == null) ? MAINTENANCE_MARGIN : mm;
+        if (side === 'short') return entry * (1 + 1 / lev - m);
+        return entry * (1 - 1 / lev + m);
+    }
+
+    /**
+     * Bangun grid intensitas dari candle 15m + OI + rasio long/short.
+     *
+     * candles: [{time (detik), open, high, low, close}] ascending, 15m.
+     * oi:      [{t (detik), usd}] OI dalam USD, ascending (boleh lebih panjang
+     *          dari candles; yang dipakai hanya yang sejajar bucket candle).
+     * lsRatio: [{t (detik), longPct}] pangsa long 0..1, ascending (boleh kosong
+     *          -> longPct default 0,5).
+     * opts: {levels} jumlah level harga (default 48).
+     *
+     * Return: {times[], levelPrices[], longGrid, shortGrid (Float64Array,
+     * flat [bucket * levels + level]), maxIntensity, totals:{longUsd, shortUsd},
+     * lo, hi, levelHeight, buckets}
+     * Satu sel = estimasi dolar posisi yang ke-liquid bila harga menyentuh
+     * level itu pada bucket itu (BUKAN dolar yang pasti terlikuidasi).
+     */
+    function buildIntensityGrid(opts) {
+        opts = opts || {};
+        var candles = Array.isArray(opts.candles) ? opts.candles : [];
+        var oi = Array.isArray(opts.oi) ? opts.oi : [];
+        var ls = Array.isArray(opts.lsRatio) ? opts.lsRatio : [];
+        var levels = opts.levels > 0 ? Math.floor(opts.levels) : PRICE_LEVELS;
+
+        var out = {
+            times: [], levelPrices: [], longGrid: null, shortGrid: null,
+            maxIntensity: 0, totals: { longUsd: 0, shortUsd: 0 },
+            lo: 0, hi: 0, levelHeight: 0, buckets: 0
+        };
+        if (candles.length < 2) return out;
+
+        // Potong ke 96 bucket terakhir (24 jam).
+        var cs = candles.slice(-BUCKETS_24H);
+        var lo = Infinity, hi = -Infinity;
+        for (var i = 0; i < cs.length; i++) {
+            if (cs[i].low > 0 && cs[i].low < lo) lo = cs[i].low;
+            if (cs[i].high > hi) hi = cs[i].high;
+        }
+        if (!(lo > 0) || !(hi > lo)) return out;
+        var pad = (hi - lo) * 0.02 + 1e-9;
+        lo -= pad; hi += pad;
+        var levelHeight = (hi - lo) / levels;
+        var levelPrices = [];
+        for (var l = 0; l < levels; l++) levelPrices.push(lo + (l + 0.5) * levelHeight);
+
+        // Index OI + rasio per waktu bucket (bucket = open time candle).
+        function valueAt(series, t, key, dflt) {
+            // Binary search: nilai terakhir dengan series[k].t <= t.
+            var loI = 0, hiI = series.length - 1, found = -1;
+            while (loI <= hiI) {
+                var mid = (loI + hiI) >> 1;
+                if (num(series[mid].t) <= t) { found = mid; loI = mid + 1; }
+                else hiI = mid - 1;
+            }
+            if (found < 0) return dflt;
+            var v = num(series[found][key], NaN);
+            return Number.isFinite(v) ? v : dflt;
+        }
+
+        var n = cs.length;
+        var longGrid = new Float64Array(n * levels);
+        var shortGrid = new Float64Array(n * levels);
+        var times = [];
+        var maxI = 0;
+        var totL = 0, totS = 0;
+
+        for (var b = 0; b < n; b++) {
+            var c = cs[b];
+            times.push(c.time);
+            if (b === 0) continue;
+            var oiNow = valueAt(oi, c.time, 'usd', NaN);
+            var oiPrev = valueAt(oi, cs[b - 1].time, 'usd', NaN);
+            if (!Number.isFinite(oiNow) || !Number.isFinite(oiPrev)) continue;
+            var dOi = oiNow - oiPrev;
+            if (!(dOi > 0)) continue; // hanya kenaikan OI = entri baru (lihat header)
+            var entry = c.close;
+            if (!(entry > 0)) continue;
+            var longPct = valueAt(ls, c.time, 'longPct', 0.5);
+            if (!(longPct >= 0 && longPct <= 1)) longPct = 0.5;
+            var longNotional = dOi * longPct;
+            var shortNotional = dOi * (1 - longPct);
+            totL += longNotional; totS += shortNotional;
+            for (var m = 0; m < LEVERAGE_MIX.length; m++) {
+                var lev = LEVERAGE_MIX[m].lev, w = LEVERAGE_MIX[m].w;
+                var lpLong = liquidationPrice(entry, lev, 'long');
+                var lpShort = liquidationPrice(entry, lev, 'short');
+                var liL = Math.floor((lpLong - lo) / levelHeight);
+                var liS = Math.floor((lpShort - lo) / levelHeight);
+                if (liL >= 0 && liL < levels) {
+                    var vL = longNotional * w;
+                    longGrid[b * levels + liL] += vL;
+                    if (longGrid[b * levels + liL] > maxI) maxI = longGrid[b * levels + liL];
+                }
+                if (liS >= 0 && liS < levels) {
+                    var vS = shortNotional * w;
+                    shortGrid[b * levels + liS] += vS;
+                    if (shortGrid[b * levels + liS] > maxI) maxI = shortGrid[b * levels + liS];
+                }
+            }
+        }
+
+        out.times = times;
+        out.levelPrices = levelPrices;
+        out.longGrid = longGrid;
+        out.shortGrid = shortGrid;
+        out.maxIntensity = maxI;
+        out.totals = { longUsd: totL, shortUsd: totS };
+        out.lo = lo; out.hi = hi; out.levelHeight = levelHeight; out.buckets = n;
+        return out;
+    }
+
+    /** Total intensitas per level (dijumlahkan sepanjang waktu). */
+    function aggregateLevels(grid, levels) {
+        var perLevel = new Float64Array(levels);
+        if (!grid) return perLevel;
+        var buckets = Math.floor(grid.length / levels);
+        for (var b = 0; b < buckets; b++) {
+            for (var l = 0; l < levels; l++) perLevel[l] += grid[b * levels + l];
+        }
+        return perLevel;
+    }
+
+    /**
+     * Klaster maks: level long terkuat di BAWAH harga saat ini dan level short
+     * terkuat di ATAS harga saat ini. Return [{side, price, value, level}].
+     */
+    function topClusters(gridObj, currentPrice, count) {
+        count = count > 0 ? count : 1;
+        var out = [];
+        if (!gridObj || !gridObj.longGrid || !gridObj.shortGrid) return out;
+        if (!(currentPrice > 0)) return out;
+        var levels = gridObj.levelPrices.length;
+        var aggL = aggregateLevels(gridObj.longGrid, levels);
+        var aggS = aggregateLevels(gridObj.shortGrid, levels);
+        function topN(agg, wantBelow) {
+            var best = [];
+            for (var l = 0; l < levels; l++) {
+                var p = gridObj.levelPrices[l];
+                if (wantBelow ? p >= currentPrice : p <= currentPrice) continue;
+                best.push({ level: l, price: p, value: agg[l] });
+            }
+            best.sort(function (a, b) { return b.value - a.value; });
+            return best.slice(0, count);
+        }
+        var longs = topN(aggL, true);
+        var shorts = topN(aggS, false);
+        for (var i = 0; i < longs.length; i++) out.push({ side: 'long', price: longs[i].price, value: longs[i].value, level: longs[i].level });
+        for (var j = 0; j < shorts.length; j++) out.push({ side: 'short', price: shorts[j].price, value: shorts[j].value, level: shorts[j].level });
+        return out;
+    }
+
+    /** Total intensitas grid dalam ±tolPct dari sebuah harga (untuk backtest). */
+    function clusterValueNear(gridObj, side, price, tolPct) {
+        if (!gridObj || !(price > 0) || !(tolPct > 0)) return 0;
+        var grid = side === 'short' ? gridObj.shortGrid : gridObj.longGrid;
+        if (!grid) return 0;
+        var levels = gridObj.levelPrices.length;
+        var tol = price * tolPct;
+        var sum = 0;
+        var agg = aggregateLevels(grid, levels);
+        for (var l = 0; l < levels; l++) {
+            if (Math.abs(gridObj.levelPrices[l] - price) <= tol) sum += agg[l];
+        }
+        return sum;
+    }
+
+    function formatUsdShort(v) {
+        if (!Number.isFinite(v) || v <= 0) return '0';
+        if (v >= 1e9) return (v / 1e9).toFixed(2) + ' Mlr';
+        if (v >= 1e6) return (v / 1e6).toFixed(2) + ' jt';
+        if (v >= 1e3) return (v / 1e3).toFixed(1) + ' rb';
+        return String(Math.round(v));
+    }
+
+    function formatUsdCompact(v) {
+        if (!Number.isFinite(v) || v <= 0) return '$0';
+        if (v >= 1e9) return '$' + (v / 1e9).toFixed(2) + 'B';
+        if (v >= 1e6) return '$' + (v / 1e6).toFixed(2) + 'M';
+        if (v >= 1e3) return '$' + (v / 1e3).toFixed(1) + 'K';
+        return '$' + String(Math.round(v));
+    }
+
+    function formatPriceShort(p) {
+        if (!Number.isFinite(p) || p <= 0) return '—';
+        if (p >= 1000) return p.toLocaleString('en-US', { maximumFractionDigits: 0 });
+        if (p >= 10) return p.toLocaleString('en-US', { maximumFractionDigits: 2 });
+        return String(p);
+    }
+
+    function formatClock(ms) {
+        try {
+            var d = new Date(ms);
+            var h = String(d.getHours()).padStart(2, '0');
+            var m = String(d.getMinutes()).padStart(2, '0');
+            var s = String(d.getSeconds()).padStart(2, '0');
+            return h + ':' + m + ':' + s;
+        } catch (e) { return '—'; }
+    }
+
+    /* ========================== BROWSER GLUE ========================== */
+    /* Semua di bawah ini hanya jalan di browser (typeof window check di
+     * tiap entry point). Inti murni di atas tetap bisa di-require Node. */
+
+    var HAS_DOM = (typeof window !== 'undefined' && typeof document !== 'undefined');
+    var FETCH_TIMEOUT_MS = 10000;
+    var POLL_MS = 15000;          // refresh OI/LS/depth
+    var HL_POLL_MS = 60000;       // refresh garis likuidasi wallet bandar
+    var EVENT_TTL_MS = 10 * 60 * 1000;
+    var MAX_EVENTS = 200;
+    var STORE_KEY = 'masako_liq_heatmap_v1';
+
+    function fetchJson(url, options) {
+        if (typeof fetch !== 'function') return Promise.reject(new Error('FETCH_UNAVAILABLE'));
+        var ctrl = null, timer = null;
+        try {
+            if (typeof AbortController !== 'undefined') {
+                ctrl = new AbortController();
+                timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, FETCH_TIMEOUT_MS);
+            }
+        } catch (e) { /* abaikan */ }
+        var opts = options || {};
+        if (ctrl) opts.signal = ctrl.signal;
+        return fetch(url, opts).then(function (res) {
+            if (timer) clearTimeout(timer);
+            if (!res || !res.ok) throw new Error('HTTP_' + (res ? res.status : 'NO_RESPONSE'));
+            return res.json();
+        }).catch(function (e) {
+            if (timer) clearTimeout(timer);
+            throw e;
+        });
+    }
+
+    function safeLoad(key, fallback) {
+        try {
+            if (typeof safeLoadFn === 'function') return safeLoadFn(key, fallback);
+        } catch (e) {}
+        try {
+            var raw = window.localStorage.getItem(key);
+            if (raw == null) return fallback;
+            return JSON.parse(raw);
+        } catch (e) { return fallback; }
+    }
+    function safeStoreFn(key, value) {
+        try {
+            if (typeof safeStore === 'function') { safeStore(key, value, 1); return; }
+        } catch (e) {}
+        try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+    }
+
+    /* ---------- Sumber data: Binance (primer) -> Bybit (fallback) ------- */
+
+    // OI 15m -> [{t (detik), usd}]. Binance: sumOpenInterestValue (USD).
+    // Bybit: openInterest (BTC) x harga -> USD.
+    function fetchOiHistory(symbol, refPrice) {
+        var url = 'https://fapi.binance.com/fapi/v1/openInterestHist?symbol=' + symbol + '&period=15m&limit=100';
+        return fetchJson(url).then(function (rows) {
+            if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_OI');
+            var out = [];
+            for (var i = 0; i < rows.length; i++) {
+                var v = num(rows[i].sumOpenInterestValue, NaN);
+                var t = Math.floor(num(rows[i].timestamp) / 1000);
+                if (Number.isFinite(v) && t > 0) out.push({ t: t, usd: v });
+            }
+            if (out.length < 10) throw new Error('OI_TOO_SHORT');
+            return { source: 'Binance', rows: out };
+        }).catch(function () {
+            // Fallback Bybit (publik, tanpa key).
+            var burl = 'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=' + symbol + '&intervalTime=15min&limit=200';
+            return fetchJson(burl).then(function (j) {
+                var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
+                if (!list || list.length === 0) throw new Error('BYBIT_OI_EMPTY');
+                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_OI_' + j.retCode);
+                var out = [];
+                for (var i = 0; i < list.length; i++) {
+                    var btc = num(list[i].openInterest, NaN);
+                    var t = Math.floor(num(list[i].timestamp) / 1000);
+                    if (Number.isFinite(btc) && t > 0 && refPrice > 0) out.push({ t: t, usd: btc * refPrice });
+                }
+                out.sort(function (a, b) { return a.t - b.t; });
+                if (out.length < 10) throw new Error('OI_TOO_SHORT');
+                return { source: 'Bybit', rows: out };
+            });
+        });
+    }
+
+    // Rasio long/short 15m -> [{t, longPct}]. Binance: longAccount (fraksi).
+    // Bybit: buyRatio (fraksi akun long).
+    function fetchLsRatio(symbol) {
+        var url = 'https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=' + symbol + '&period=15m&limit=100';
+        return fetchJson(url).then(function (rows) {
+            if (!Array.isArray(rows) || rows.length === 0) throw new Error('EMPTY_LS');
+            var out = [];
+            for (var i = 0; i < rows.length; i++) {
+                var lp = num(rows[i].longAccount, NaN);
+                var t = Math.floor(num(rows[i].timestamp) / 1000);
+                if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
+            }
+            if (out.length < 10) throw new Error('LS_TOO_SHORT');
+            return { source: 'Binance', rows: out };
+        }).catch(function () {
+            var burl = 'https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=' + symbol + '&period=15min&limit=100';
+            return fetchJson(burl).then(function (j) {
+                var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
+                if (!list || list.length === 0) throw new Error('BYBIT_LS_EMPTY');
+                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_LS_' + j.retCode);
+                var out = [];
+                for (var i = 0; i < list.length; i++) {
+                    var lp = num(list[i].buyRatio, NaN);
+                    var t = Math.floor(num(list[i].timestamp) / 1000);
+                    if (Number.isFinite(lp) && t > 0) out.push({ t: t, longPct: Math.min(1, Math.max(0, lp)) });
+                }
+                out.sort(function (a, b) { return a.t - b.t; });
+                if (out.length < 10) throw new Error('LS_TOO_SHORT');
+                return { source: 'Bybit', rows: out };
+            });
+        });
+    }
+
+    // Klines 15m -> [{time, open, high, low, close, vol}]. Dipakai hanya bila
+    // AppState.candles bukan 15m / kurang dari 96 bar (heatmap selalu 15m).
+    function fetchKlines15m(symbol) {
+        var url = 'https://fapi.binance.com/fapi/v1/klines?symbol=' + symbol + '&interval=15m&limit=100';
+        return fetchJson(url).then(function (rows) {
+            var out = normalizeKlines(rows);
+            if (out.length < 10) throw new Error('KLINES_TOO_SHORT');
+            return { source: 'Binance', rows: out };
+        }).catch(function () {
+            var burl = 'https://api.bybit.com/v5/market/kline?category=linear&symbol=' + symbol + '&interval=15&limit=100';
+            return fetchJson(burl).then(function (j) {
+                var list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
+                if (!list || list.length === 0) throw new Error('BYBIT_KLINE_EMPTY');
+                if (j.retCode !== 0 && j.retCode !== '0') throw new Error('BYBIT_KLINE_' + j.retCode);
+                var rows = [];
+                for (var i = 0; i < list.length; i++) {
+                    var e = list[i];
+                    if (!Array.isArray(e) || e.length < 6) continue;
+                    rows.push([Number(e[0]), String(e[1]), String(e[2]), String(e[3]), String(e[4]), String(e[5])]);
+                }
+                rows.sort(function (a, b) { return a[0] - b[0]; });
+                var out = normalizeKlines(rows);
+                if (out.length < 10) throw new Error('KLINES_TOO_SHORT');
+                return { source: 'Bybit', rows: out };
+            });
+        });
+    }
+
+    function normalizeKlines(rows) {
+        var out = [];
+        if (!Array.isArray(rows)) return out;
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (!Array.isArray(r) || r.length < 6) continue;
+            var t = Math.floor(Number(r[0]) / 1000);
+            var o = Number(r[1]), h = Number(r[2]), l = Number(r[3]), c = Number(r[4]);
+            if (!Number.isFinite(t) || t <= 0) continue;
+            if (![o, h, l, c].every(Number.isFinite) || !(c > 0)) continue;
+            out.push({ time: t, open: o, high: h, low: l, close: c, vol: Number(r[5]) || 0 });
+        }
+        return out;
+    }
+
+    // Order book -> {bidUsd, askUsd} dalam +-2% dari mark. Hanya statistik
+    // legend; TIDAK dicampur ke grid likuidasi (order resting != likuidasi).
+    function fetchDepthBand(symbol, mark) {
+        if (!(mark > 0)) return Promise.resolve(null);
+        var lo = mark * 0.98, hi = mark * 1.02;
+        var url = 'https://fapi.binance.com/fapi/v1/depth?symbol=' + symbol + '&limit=100';
+        return fetchJson(url).then(function (j) {
+            if (!j || !Array.isArray(j.bids) || !Array.isArray(j.asks)) throw new Error('DEPTH_EMPTY');
+            return sumBand(j.bids, j.asks, lo, hi);
+        }).catch(function () {
+            var burl = 'https://api.bybit.com/v5/market/orderbook?category=linear&symbol=' + symbol + '&limit=50';
+            return fetchJson(burl).then(function (j) {
+                var r = j && j.result ? j.result : null;
+                if (!r || !Array.isArray(r.b) || !Array.isArray(r.a)) throw new Error('BYBIT_DEPTH_EMPTY');
+                return sumBand(r.b, r.a, lo, hi);
+            }).catch(function () { return null; });
+        });
+    }
+
+    function sumBand(bids, asks, lo, hi) {
+        var bid = 0, ask = 0;
+        for (var i = 0; i < bids.length; i++) {
+            var p = num(bids[i][0], NaN), q = num(bids[i][1], NaN);
+            if (Number.isFinite(p) && Number.isFinite(q) && p >= lo && p <= hi) bid += p * q;
+        }
+        for (var j = 0; j < asks.length; j++) {
+            var p2 = num(asks[j][0], NaN), q2 = num(asks[j][1], NaN);
+            if (Number.isFinite(p2) && Number.isFinite(q2) && p2 >= lo && p2 <= hi) ask += p2 * q2;
+        }
+        return { bidUsd: bid, askUsd: ask };
+    }
+
+    /* ---------- Hyperliquid: harga likuidasi PASTI wallet bandar ---------- */
+
+    function hlInfo(payload) {
+        return fetchJson('https://api.hyperliquid.xyz/info', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+    }
+
+    function mapLimit(items, limit, fn) {
+        var idx = 0;
+        var out = new Array(items.length);
+        function worker() {
+            if (idx >= items.length) return Promise.resolve();
+            var i = idx++;
+            return Promise.resolve().then(function () { return fn(items[i]); }).then(function (v) {
+                out[i] = v;
+            }).then(worker);
+        }
+        var workers = [];
+        for (var k = 0; k < Math.min(limit, items.length); k++) workers.push(worker());
+        return Promise.all(workers).then(function () { return out; });
+    }
+
+    // Return [{label, side, liqPrice, notional}] untuk posisi coin `base`
+    // (mis. 'BTC') di semua wallet bandar. liquidationPx = data asli.
+    function fetchHlLiquidations(base) {
+        var wallets = [];
+        try {
+            if (root.BandarFallback && Array.isArray(root.BandarFallback.HYPE_WALLETS)) {
+                wallets = root.BandarFallback.HYPE_WALLETS;
+            } else if (typeof BandarFallback !== 'undefined' && BandarFallback && Array.isArray(BandarFallback.HYPE_WALLETS)) {
+                wallets = BandarFallback.HYPE_WALLETS;
+            }
+        } catch (e) { wallets = []; }
+        if (wallets.length === 0) return Promise.resolve([]);
+        return mapLimit(wallets, 4, function (w) {
+            return hlInfo({ type: 'clearinghouseState', user: w.address }).then(function (st) {
+                var positions = (st && Array.isArray(st.assetPositions)) ? st.assetPositions : [];
+                var found = [];
+                for (var i = 0; i < positions.length; i++) {
+                    var pos = positions[i].position || positions[i];
+                    if (String(pos.coin || '') !== base) continue;
+                    var szi = num(pos.szi, 0);
+                    var liq = num(pos.liquidationPx, NaN);
+                    var pv = num(pos.positionValue, 0);
+                    if (szi === 0 || !Number.isFinite(liq) || liq <= 0) continue;
+                    found.push({
+                        label: w.label, side: szi > 0 ? 'long' : 'short',
+                        liqPrice: liq, notional: Math.abs(pv), size: Math.abs(szi)
+                    });
+                }
+                return found;
+            }).catch(function () { return []; });
+        }).then(function (parts) {
+            var out = [];
+            for (var i = 0; i < parts.length; i++) {
+                for (var j = 0; j < parts[i].length; j++) out.push(parts[i][j]);
+            }
+            return out;
+        });
+    }
+
+    /* ============================ RENDER + UI ============================ */
+
+    // Ramp warna ala Coinglass: ungu (rendah) -> teal/cyan -> kuning (tinggi).
+    var RAMP_STOPS = [
+        { t: 0.00, c: [76, 29, 149] },
+        { t: 0.35, c: [13, 148, 136] },
+        { t: 0.60, c: [34, 211, 238] },
+        { t: 0.85, c: [250, 204, 21] },
+        { t: 1.00, c: [253, 224, 71] }
+    ];
+
+    function intensityColor(n, alpha) {
+        if (!(n > 0)) return 'rgba(76,29,149,0)';
+        var a = (alpha == null) ? 0.8 : alpha;
+        var i = 0;
+        while (i < RAMP_STOPS.length - 2 && n > RAMP_STOPS[i + 1].t) i++;
+        var s0 = RAMP_STOPS[i], s1 = RAMP_STOPS[i + 1];
+        var f = (n - s0.t) / Math.max(1e-9, s1.t - s0.t);
+        f = Math.min(1, Math.max(0, f));
+        var r = Math.round(s0.c[0] + (s1.c[0] - s0.c[0]) * f);
+        var g = Math.round(s0.c[1] + (s1.c[1] - s0.c[1]) * f);
+        var b = Math.round(s0.c[2] + (s1.c[2] - s0.c[2]) * f);
+        return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+    }
+
+    /* ---- Singleton browser ---- */
+    var Heatmap = null;
+
+    if (HAS_DOM) {
+        Heatmap = (function () {
+            var S = {
+                session: 0,
+                visible: true,
+                pair: 'BTCUSDT',
+                base: 'BTC',
+                grid: null,
+                clusters: [],
+                hlLines: [],
+                events: [],
+                depthBand: null,
+                source: null,
+                status: 'idle', // idle | loading | ok | error
+                errorMsg: '',
+                updatedAt: 0,
+                pollTimer: null,
+                hlTimer: null,
+                tickTimer: null,
+                ws: null,
+                wsRetryTimer: null,
+                wsRetryMs: 2000,
+                canvas: null,
+                ctx: null,
+                chartEl: null,
+                toggleEl: null,
+                legendEl: null,
+                pillShortEl: null,
+                pillLongEl: null,
+                chipsEl: null,
+                clusterLines: [],
+                hlPriceLines: [],
+                chartRef: null,
+                dirty: true,
+                rafId: 0,
+                lastCandleKey: '',
+                lastCandleClose: 0,
+                ro: null,
+                attached: false
+            };
+
+            function loadVisiblePref() {
+                var v = safeLoad(STORE_KEY, null);
+                if (v && typeof v.visible === 'boolean') return v.visible;
+                return true; // default AKTIF — Izka mau langsung lihat hasilnya
+            }
+
+            function saveVisiblePref() {
+                safeStoreFn(STORE_KEY, { visible: S.visible });
+            }
+
+            function getChart() {
+                try {
+                    if (typeof chart !== 'undefined' && chart) return chart;
+                } catch (e) {}
+                try {
+                    if (root.chart) return root.chart;
+                } catch (e) {}
+                return null;
+            }
+
+            function getCandleSeries() {
+                try {
+                    if (typeof series !== 'undefined' && series && series.candle) return series.candle;
+                } catch (e) {}
+                try {
+                    if (root.series && root.series.candle) return root.series.candle;
+                } catch (e) {}
+                return null;
+            }
+
+            function getAppState() {
+                try {
+                    if (typeof AppState !== 'undefined' && AppState) return AppState;
+                } catch (e) {}
+                try {
+                    if (root.AppState) return root.AppState;
+                } catch (e) {}
+                return null;
+            }
+
+            function el(id) {
+                try { return document.getElementById(id); } catch (e) { return null; }
+            }
+
+            function makeEl(tag, cls, text) {
+                var d = document.createElement(tag);
+                if (cls) d.className = cls;
+                if (text != null) d.textContent = text;
+                return d;
+            }
+
+            /* ---------- DOM overlay ---------- */
+
+            function ensureDom() {
+                var main = el('main-chart');
+                var rsi = el('rsi-chart');
+                if (!main) return false;
+                if (!S.canvas) {
+                    var cv = document.createElement('canvas');
+                    cv.id = 'liq-heatmap-canvas';
+                    cv.setAttribute('aria-hidden', 'true');
+                    S.canvas = cv;
+                    S.ctx = cv.getContext('2d');
+                    main.insertBefore(cv, main.firstChild);
+                }
+                if (!S.toggleEl) {
+                    var btn = makeEl('button', 'liq-toggle', '');
+                    btn.type = 'button';
+                    btn.id = 'liq-toggle';
+                    btn.setAttribute('aria-pressed', S.visible ? 'true' : 'false');
+                    btn.setAttribute('title', 'Peta Panas Likuidasi — estimasi dari OI publik (bukan data Coinglass)');
+                    btn.addEventListener('click', function () { setVisible(!S.visible); });
+                    S.toggleEl = btn;
+                    main.appendChild(btn);
+                }
+                if (!S.pillShortEl) {
+                    S.pillShortEl = makeEl('div', 'liq-pill liq-pill-short is-hidden', '');
+                    S.pillShortEl.id = 'liq-pill-short';
+                    main.appendChild(S.pillShortEl);
+                    S.pillLongEl = makeEl('div', 'liq-pill liq-pill-long is-hidden', '');
+                    S.pillLongEl.id = 'liq-pill-long';
+                    main.appendChild(S.pillLongEl);
+                    S.chipsEl = makeEl('div', 'liq-hl-chips', '');
+                    S.chipsEl.id = 'liq-hl-chips';
+                    main.appendChild(S.chipsEl);
+                }
+                if (!S.legendEl && rsi && rsi.parentNode) {
+                    var leg = makeEl('div', 'liq-legend', '');
+                    leg.id = 'liq-legend';
+                    rsi.parentNode.insertBefore(leg, rsi);
+                    S.legendEl = leg;
+                    // Legend mengubah tinggi #main-chart (flex) saat isinya
+                    // wrap — beri tahu chart agar tinggi LWC ikut menyesuaikan.
+                    try {
+                        if (typeof ResizeObserver !== 'undefined') {
+                            var legRO = new ResizeObserver(function () {
+                                try {
+                                    if (typeof applyChartSize === 'function') applyChartSize();
+                                    else if (typeof window !== 'undefined' && typeof window.applyChartSize === 'function') window.applyChartSize();
+                                } catch (e) { /* non-fatal */ }
+                            });
+                            legRO.observe(leg);
+                        }
+                    } catch (e) { /* non-fatal */ }
+                }
+                syncToggleUi();
+                return true;
+            }
+
+            function syncToggleUi() {
+                if (!S.toggleEl) return;
+                S.toggleEl.setAttribute('aria-pressed', S.visible ? 'true' : 'false');
+                // Teks di-set ulang tiap sync supaya status selalu benar.
+                var dot = S.visible ? '●' : '○';
+                S.toggleEl.textContent = dot + ' Heatmap ' + (S.visible ? 'Aktif' : 'Mati');
+                S.toggleEl.classList.toggle('is-off', !S.visible);
+                if (S.canvas) S.canvas.style.display = S.visible ? '' : 'none';
+                if (S.pillShortEl) S.pillShortEl.classList.toggle('is-hidden', !S.visible);
+                if (S.pillLongEl) S.pillLongEl.classList.toggle('is-hidden', !S.visible);
+                if (S.chipsEl) S.chipsEl.style.display = S.visible ? '' : 'none';
+                if (S.legendEl) S.legendEl.classList.toggle('is-off', !S.visible);
+            }
+
+            /* ---------- attach ke chart ---------- */
+
+            function attachChart() {
+                if (!HAS_DOM) return false;
+                var c = getChart();
+                if (!c) return false;
+                if (!ensureDom()) return false;
+                // Canvas heatmap di BELAKANG chart LWC (background chart
+                // dibuat transparan di chartSetup.js) — grid + candle LWC
+                // tetap di atas heatmap.
+                try {
+                    var main = el('main-chart');
+                    if (main) {
+                        for (var i = 0; i < main.children.length; i++) {
+                            var ch = main.children[i];
+                            if (ch !== S.canvas && ch !== S.toggleEl && ch !== S.pillShortEl &&
+                                ch !== S.pillLongEl && ch !== S.chipsEl) {
+                                ch.style.position = 'relative';
+                                ch.style.zIndex = '2';
+                            }
+                        }
+                    }
+                } catch (e) { /* non-fatal */ }
+                if (S.chartRef !== c) {
+                    S.chartRef = c;
+                    try {
+                        c.timeScale().subscribeVisibleLogicalRangeChange(function () { markDirty(); });
+                    } catch (e) { /* non-fatal */ }
+                    try {
+                        if (S.ro) S.ro.disconnect();
+                        var mainEl = el('main-chart');
+                        if (mainEl && typeof ResizeObserver !== 'undefined') {
+                            S.ro = new ResizeObserver(function () { markDirty(); });
+                            S.ro.observe(mainEl);
+                        }
+                    } catch (e) { /* non-fatal */ }
+                }
+                S.attached = true;
+                // Tombol "kembali ke live" situs (chart-jump-right, kiri atas,
+                // z-index 35) menutupi toggle saat muncul (user pan menjauhi
+                // live edge) — geser toggle ke bawah saat tombol itu tampil.
+                try {
+                    var jumpBtn = document.getElementById('chart-jump-right');
+                    if (jumpBtn && typeof MutationObserver !== 'undefined' && !S.jumpObs) {
+                        var syncTogglePos = function () {
+                            try {
+                                if (!S.toggleEl) return;
+                                var shown = jumpBtn.classList && jumpBtn.classList.contains('show');
+                                S.toggleEl.style.top = shown ? '56px' : '8px';
+                                markDirty();
+                            } catch (e) { /* non-fatal */ }
+                        };
+                        S.jumpObs = new MutationObserver(syncTogglePos);
+                        S.jumpObs.observe(jumpBtn, { attributes: true, attributeFilter: ['class'] });
+                        syncTogglePos();
+                    }
+                } catch (e) { /* non-fatal */ }
+                markDirty();
+                return true;
+            }
+
+            /* ---------- data ---------- */
+
+            function currentPrice() {
+                var st = getAppState();
+                if (st && Number.isFinite(st.price) && st.price > 0) return st.price;
+                if (S.grid && S.grid.times.length > 0) return 0;
+                return 0;
+            }
+
+            function pickCandles() {
+                var st = getAppState();
+                if (st && st.g_tf === '15m' && Array.isArray(st.candles) && st.candles.length >= 20) {
+                    return st.candles.slice(-BUCKETS_24H);
+                }
+                return null;
+            }
+
+            function refresh() {
+                if (!S.visible) return Promise.resolve(false);
+                var session = S.session;
+                S.status = 'loading';
+                renderLegend();
+                var pair = S.pair;
+                var price = currentPrice();
+                var candlesP = (function () {
+                    var c = pickCandles();
+                    if (c) return Promise.resolve({ source: 'chart', rows: c });
+                    return fetchKlines15m(pair);
+                })();
+                return Promise.all([
+                    candlesP,
+                    fetchOiHistory(pair, price > 0 ? price : NaN),
+                    fetchLsRatio(pair).catch(function () { return { source: '—', rows: [] }; }),
+                    fetchDepthBand(pair, price > 0 ? price : NaN).catch(function () { return null; })
+                ]).then(function (parts) {
+                    if (session !== S.session) return false;
+                    var candles = parts[0].rows;
+                    var oi = parts[1].rows;
+                    var ls = parts[2].rows;
+                    S.depthBand = parts[3];
+                    S.source = parts[1].source;
+                    var grid = buildIntensityGrid({ candles: candles, oi: oi, lsRatio: ls });
+                    if (!grid || !grid.longGrid || grid.buckets < 10) {
+                        throw new Error('GRID_TOO_SHORT');
+                    }
+                    S.grid = grid;
+                    var px = currentPrice();
+                    if (!(px > 0) && candles.length > 0) px = candles[candles.length - 1].close;
+                    S.clusters = topClusters(grid, px, 1);
+                    S.status = 'ok';
+                    S.updatedAt = Date.now();
+                    updateClusterLines(px);
+                    renderLegend();
+                    markDirty();
+                    return true;
+                }).catch(function (err) {
+                    if (session !== S.session) return false;
+                    S.status = 'error';
+                    S.errorMsg = (err && err.message) ? String(err.message).slice(0, 80) : 'Gagal memuat';
+                    renderLegend();
+                    markDirty();
+                    return false;
+                });
+            }
+
+            function refreshHl() {
+                if (!S.visible) return Promise.resolve([]);
+                var session = S.session;
+                return fetchHlLiquidations(S.base).then(function (lines) {
+                    if (session !== S.session) return [];
+                    S.hlLines = lines;
+                    updateHlLines();
+                    markDirty();
+                    return lines;
+                }).catch(function () { return []; });
+            }
+
+            /* ---------- price lines + pills ---------- */
+
+            function clearPriceLines() {
+                var cs = getCandleSeries();
+                if (!cs) { S.clusterLines = []; S.hlPriceLines = []; return; }
+                S.clusterLines.forEach(function (ln) { try { cs.removePriceLine(ln); } catch (e) {} });
+                S.hlPriceLines.forEach(function (ln) { try { cs.removePriceLine(ln); } catch (e) {} });
+                S.clusterLines = [];
+                S.hlPriceLines = [];
+            }
+
+            function updateClusterLines(px) {
+                var cs = getCandleSeries();
+                if (!cs) return;
+                S.clusterLines.forEach(function (ln) { try { cs.removePriceLine(ln); } catch (e) {} });
+                S.clusterLines = [];
+                if (!S.visible || !Array.isArray(S.clusters)) return;
+                S.clusters.forEach(function (cl) {
+                    try {
+                        var ln = cs.createPriceLine({
+                            price: cl.price,
+                            color: cl.side === 'short' ? '#ef4444' : '#22c55e',
+                            lineWidth: 1,
+                            lineStyle: 2, // dashed
+                            axisLabelVisible: true,
+                            title: ''
+                        });
+                        S.clusterLines.push(ln);
+                    } catch (e) { /* non-fatal */ }
+                });
+            }
+
+            function updateHlLines() {
+                var cs = getCandleSeries();
+                if (!cs) return;
+                S.hlPriceLines.forEach(function (ln) { try { cs.removePriceLine(ln); } catch (e) {} });
+                S.hlPriceLines = [];
+                if (!S.visible || !Array.isArray(S.hlLines)) return;
+                var px = currentPrice();
+                var near = S.hlLines.filter(function (l) {
+                    return px > 0 && Math.abs(l.liqPrice - px) / px <= 0.15;
+                }).sort(function (a, b) {
+                    return Math.abs(a.liqPrice - px) - Math.abs(b.liqPrice - px);
+                }).slice(0, 4);
+                near.forEach(function (l) {
+                    try {
+                        var ln = cs.createPriceLine({
+                            price: l.liqPrice,
+                            color: '#22d3ee',
+                            lineWidth: 1,
+                            lineStyle: 2,
+                            axisLabelVisible: false,
+                            title: ''
+                        });
+                        S.hlPriceLines.push(ln);
+                    } catch (e) { /* non-fatal */ }
+                });
+                S.hlLinesNear = near;
+            }
+
+            /* ---------- WS forceOrder (likuidasi nyata, live) ---------- */
+
+            function connectForceOrder() {
+                disconnectForceOrder();
+                if (!S.visible || typeof WebSocket === 'undefined') return;
+                var pair = S.pair;
+                var url = 'wss://fstream.binance.com/ws/' + pair.toLowerCase() + '@forceOrder';
+                var ws = null;
+                try { ws = new WebSocket(url); } catch (e) { scheduleWsReconnect(); return; }
+                S.ws = ws;
+                ws.onmessage = function (ev) {
+                    try {
+                        var msg = JSON.parse(ev.data);
+                        var o = msg && msg.o ? msg.o : null;
+                        if (!o) return;
+                        var price = num(o.p, NaN);
+                        var qty = num(o.q, NaN);
+                        var t = num(o.T, Date.now());
+                        if (!Number.isFinite(price) || price <= 0) return;
+                        var side = (String(o.S || '').toUpperCase() === 'SELL') ? 'long' : 'short';
+                        S.events.push({ t: t, price: price, side: side, qty: qty, usd: price * (Number.isFinite(qty) ? qty : 0) });
+                        if (S.events.length > MAX_EVENTS) S.events.splice(0, S.events.length - MAX_EVENTS);
+                        markDirty();
+                    } catch (e) { /* abaikan pesan rusak */ }
+                };
+                ws.onclose = function () {
+                    if (S.ws === ws) { S.ws = null; scheduleWsReconnect(); }
+                };
+                ws.onerror = function () {
+                    try { ws.close(); } catch (e) {}
+                };
+            }
+
+            function scheduleWsReconnect() {
+                if (S.wsRetryTimer) return;
+                if (!S.visible) return;
+                S.wsRetryTimer = setTimeout(function () {
+                    S.wsRetryTimer = null;
+                    S.wsRetryMs = Math.min(S.wsRetryMs * 2, 30000);
+                    connectForceOrder();
+                }, S.wsRetryMs);
+            }
+
+            function disconnectForceOrder() {
+                if (S.wsRetryTimer) { clearTimeout(S.wsRetryTimer); S.wsRetryTimer = null; }
+                S.wsRetryMs = 2000;
+                if (S.ws) { try { S.ws.close(); } catch (e) {} S.ws = null; }
+            }
+
+            /* ---------- render ---------- */
+
+            function markDirty() {
+                S.dirty = true;
+                if (!S.rafId) {
+                    S.rafId = requestAnimationFrame(function () {
+                        S.rafId = 0;
+                        draw();
+                    });
+                }
+            }
+
+            function draw() {
+                if (!S.visible || !S.canvas || !S.ctx) return;
+                var c = getChart();
+                var cs = getCandleSeries();
+                if (!c || !cs) return;
+                var main = el('main-chart');
+                if (!main) return;
+                var w = main.clientWidth, h = main.clientHeight;
+                if (!(w > 0) || !(h > 0)) return;
+                var dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+                if (S.canvas.width !== Math.round(w * dpr) || S.canvas.height !== Math.round(h * dpr)) {
+                    S.canvas.width = Math.round(w * dpr);
+                    S.canvas.height = Math.round(h * dpr);
+                }
+                var ctx = S.ctx;
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                ctx.clearRect(0, 0, w, h);
+                var plotW = 0, plotH = 0;
+                try { plotW = c.timeScale().width(); } catch (e) {}
+                try { plotH = h - c.timeScale().height(); } catch (e) {}
+                if (!(plotW > 0) || !(plotH > 0)) { positionOverlays(null, null); return; }
+
+                if (S.grid && S.grid.longGrid) {
+                    // Bidang ungu gelap ala Coinglass di seluruh area plot.
+                    // Sengaja TIDAK mensyaratkan status 'ok': saat refresh
+                    // (status 'loading') grid lama tetap digambar supaya
+                    // heatmap tidak berkedip hilang tiap 15 detik.
+                    ctx.fillStyle = 'rgba(38,10,64,0.30)';
+                    ctx.fillRect(0, 0, plotW, plotH);
+                    var grid = S.grid;
+                    var levels = grid.levelPrices.length;
+                    var maxV = grid.maxIntensity;
+                    var logMax = Math.log10(1 + maxV);
+                    var barSpacing = 8;
+                    try { barSpacing = c.timeScale().options().barSpacing || 8; } catch (e) {}
+                    for (var b = 0; b < grid.buckets; b++) {
+                        var t0 = grid.times[b];
+                        var x0 = null, x1 = null;
+                        try { x0 = c.timeScale().timeToCoordinate(t0); } catch (e) {}
+                        if (x0 == null) continue;
+                        if (b + 1 < grid.buckets) {
+                            try { x1 = c.timeScale().timeToCoordinate(grid.times[b + 1]); } catch (e) {}
+                        }
+                        if (x1 == null) x1 = x0 + barSpacing;
+                        var cx0 = Math.min(x0, x1) - barSpacing / 2;
+                        var cw = Math.abs(x1 - x0);
+                        if (cw < 1) cw = 1;
+                        if (cx0 + cw < 0 || cx0 > plotW) continue;
+                        for (var l = 0; l < levels; l++) {
+                            var v = grid.longGrid[b * levels + l] + grid.shortGrid[b * levels + l];
+                            if (!(v > 0) || !(logMax > 0)) continue;
+                            var nrm = Math.log10(1 + v) / logMax;
+                            if (nrm < 0.03) continue;
+                            var pLo = grid.levelPrices[l] - grid.levelHeight / 2;
+                            var pHi = grid.levelPrices[l] + grid.levelHeight / 2;
+                            var y0 = null, y1 = null;
+                            try { y0 = cs.priceToCoordinate(pHi); y1 = cs.priceToCoordinate(pLo); } catch (e) {}
+                            if (y0 == null || y1 == null) continue;
+                            var yTop = Math.min(y0, y1);
+                            var yH = Math.abs(y1 - y0);
+                            if (yH < 1) yH = 1;
+                            if (yTop + yH < 0 || yTop > plotH) continue;
+                            ctx.fillStyle = intensityColor(nrm, 0.8);
+                            ctx.fillRect(cx0, yTop, cw + 0.5, yH + 0.5);
+                        }
+                    }
+                    // Event likuidasi nyata (forceOrder): titik di harga kejadian.
+                    var now = Date.now();
+                    for (var e = 0; e < S.events.length; e++) {
+                        var ev = S.events[e];
+                        if (now - ev.t > EVENT_TTL_MS) continue;
+                        var ex = null, ey = null;
+                        try { ex = c.timeScale().timeToCoordinate(Math.floor(ev.t / 1000)); } catch (err) {}
+                        try { ey = cs.priceToCoordinate(ev.price); } catch (err2) {}
+                        if (ex == null || ey == null) continue;
+                        if (ex < 0 || ex > plotW || ey < 0 || ey > plotH) continue;
+                        var age = 1 - (now - ev.t) / EVENT_TTL_MS;
+                        ctx.beginPath();
+                        ctx.arc(ex, ey, 3.5, 0, Math.PI * 2);
+                        ctx.fillStyle = ev.side === 'long'
+                            ? 'rgba(239,68,68,' + (0.35 + 0.65 * age).toFixed(2) + ')'
+                            : 'rgba(34,197,94,' + (0.35 + 0.65 * age).toFixed(2) + ')';
+                        ctx.fill();
+                        ctx.lineWidth = 1;
+                        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+                        ctx.stroke();
+                    }
+                }
+                positionOverlays(c, cs);
+                S.dirty = false;
+            }
+
+            function positionOverlays(c, cs) {
+                if (!c || !cs) {
+                    if (S.pillShortEl) S.pillShortEl.classList.add('is-hidden');
+                    if (S.pillLongEl) S.pillLongEl.classList.add('is-hidden');
+                    if (S.chipsEl) S.chipsEl.innerHTML = '';
+                    return;
+                }
+                var plotW = 0;
+                try { plotW = c.timeScale().width(); } catch (e) {}
+                // Pills klaster maks (kanan, di dalam area plot).
+                var shortCl = null, longCl = null;
+                if (Array.isArray(S.clusters)) {
+                    for (var i = 0; i < S.clusters.length; i++) {
+                        if (S.clusters[i].side === 'short') shortCl = S.clusters[i];
+                        if (S.clusters[i].side === 'long') longCl = S.clusters[i];
+                    }
+                }
+                var shortTop = placePill(S.pillShortEl, shortCl, 'Maks. Likuidasi Short', c, cs, plotW);
+                var longTop = placePill(S.pillLongEl, longCl, 'Likuidasi Long Maks.', c, cs, plotW);
+                var pillTops = [];
+                if (shortTop != null && longTop != null && Math.abs(longTop - shortTop) < 26) {
+                    // Kedua pill menumpuk (klaster short yang terdorong clamp
+                    // toggle bisa jatuh tepat di atas pill long) — dorong
+                    // yang bawah ke bawah; garis harga tetap menandai level.
+                    if (longTop >= shortTop) {
+                        longTop = shortTop + 26;
+                        S.pillLongEl.style.top = longTop + 'px';
+                    } else {
+                        shortTop = longTop + 26;
+                        S.pillShortEl.style.top = shortTop + 'px';
+                    }
+                }
+                if (shortTop != null) pillTops.push(shortTop);
+                if (longTop != null) pillTops.push(longTop);
+                // Chips garis likuidasi wallet bandar (data asli).
+                if (S.chipsEl) {
+                    var html = '';
+                    var near = Array.isArray(S.hlLinesNear) ? S.hlLinesNear : [];
+                    var placed = [];
+                    for (var j = 0; j < near.length; j++) {
+                        var l = near[j];
+                        var y = null;
+                        try { y = cs.priceToCoordinate(l.liqPrice); } catch (e) {}
+                        if (y == null) continue;
+                        // Jangan menutupi toggle: chip paling atas mulai di
+                        // bawah toggle (top = y-10 >= toggleBottom + 8).
+                        var minChipY = 66;
+                        try {
+                            if (S.toggleEl) minChipY = S.toggleEl.offsetTop + S.toggleEl.offsetHeight + 18;
+                        } catch (e) {}
+                        if (y < minChipY) y = minChipY;
+                        // Hindari tabrakan dengan pill klaster (pill di kanan
+                        // memanjang ke kiri; di layar sempit bisa mencapai
+                        // kolom chip) — dorong chip ke bawah pill.
+                        for (var m = 0; m < pillTops.length; m++) {
+                            if (Math.abs(y - pillTops[m]) < 24) y = pillTops[m] + 26;
+                        }
+                        // Hindari tabrakan antar chip (jarak min 22px, dorong ke bawah).
+                        for (var k = 0; k < placed.length; k++) {
+                            if (Math.abs(y - placed[k]) < 22) y = placed[k] + 22;
+                        }
+                        placed.push(y);
+                        html += '<div class="liq-chip" style="top:' + Math.round(y - 10) + 'px">'
+                            + escapeHtml(l.label) + ' liq $' + formatPriceShort(l.liqPrice) + '</div>';
+                    }
+                    S.chipsEl.innerHTML = html;
+                }
+            }
+
+            function placePill(pillEl, cl, label, c, cs, plotW) {
+                if (!pillEl) return null;
+                if (!S.visible || !cl || !(cl.value > 0)) { pillEl.classList.add('is-hidden'); return null; }
+                var y = null;
+                try { y = cs.priceToCoordinate(cl.price); } catch (e) {}
+                if (y == null) { pillEl.classList.add('is-hidden'); return null; }
+                pillEl.classList.remove('is-hidden');
+                pillEl.textContent = label + ' ' + formatUsdCompact(cl.value) + ' (estimasi)';
+                // Toggle menempati kiri atas — pill yang harganya di puncak
+                // chart didorong ke bawah supaya tidak menutupinya. Garis
+                // harga putus-putus tetap menandai level sebenarnya.
+                var minTop = 60;
+                try {
+                    if (S.toggleEl) minTop = S.toggleEl.offsetTop + S.toggleEl.offsetHeight + 8;
+                } catch (e) {}
+                var top = Math.max(minTop, Math.round(y - 11));
+                pillEl.style.top = top + 'px';
+                pillEl.style.right = Math.max(8, (pillEl.parentNode ? pillEl.parentNode.clientWidth - plotW : 8)) + 'px';
+                return top;
+            }
+
+            function escapeHtml(s) {
+                return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+                });
+            }
+
+            function renderLegend() {
+                if (!S.legendEl) return;
+                var leg = S.legendEl;
+                if (!S.visible) {
+                    leg.innerHTML = '<span class="liq-legend-note">Heatmap mati — nyalakan lewat tombol di kiri atas chart.</span>';
+                    return;
+                }
+                if (S.status === 'loading') {
+                    leg.innerHTML = '<span class="liq-legend-note">Memuat peta panas likuidasi…</span>';
+                    return;
+                }
+                if (S.status === 'error') {
+                    leg.innerHTML = '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia (' + escapeHtml(S.errorMsg || 'gagal memuat') + '). Chart tetap jalan; coba lagi nanti.</span>';
+                    return;
+                }
+                if (S.status === 'ok' && S.grid) {
+                    var maxCl = null;
+                    if (Array.isArray(S.clusters)) {
+                        for (var i = 0; i < S.clusters.length; i++) {
+                            if (!maxCl || S.clusters[i].value > maxCl.value) maxCl = S.clusters[i];
+                        }
+                    }
+                    var maxLabel = maxCl ? formatUsdCompact(maxCl.value) : '$0';
+                    var depthTxt = '';
+                    if (S.depthBand) {
+                        depthTxt = ' <span class="liq-legend-sep">·</span> Order book ±2%: bid ' + formatUsdCompact(S.depthBand.bidUsd)
+                            + ' / ask ' + formatUsdCompact(S.depthBand.askUsd);
+                    }
+                    leg.innerHTML = '<span class="liq-legend-title" title="Estimasi dari perubahan open interest publik — bukan data Coinglass. Intensitas = model, bukan dolar likuidasi pasti.">Peta Panas Likuidasi · estimasi</span>'
+                        + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ 0% · 0.00</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
+                        + '<span class="liq-legend-meta">' + escapeHtml(S.source || '') + ' · Diperbarui ' + formatClock(S.updatedAt) + depthTxt + '</span>';
+                    return;
+                }
+                leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
+            }
+
+            /* ---------- lifecycle ---------- */
+
+            function tick() {
+                if (!S.visible) return;
+                var st = getAppState();
+                if (st && Array.isArray(st.candles) && st.candles.length > 0) {
+                    var last = st.candles[st.candles.length - 1];
+                    var key = String(last.time) + ':' + String(last.close);
+                    if (key !== S.lastCandleKey) {
+                        S.lastCandleKey = key;
+                        S.lastCandleClose = last.close;
+                        markDirty();
+                    }
+                }
+                // Prune event lama.
+                var now = Date.now();
+                var before = S.events.length;
+                S.events = S.events.filter(function (ev) { return now - ev.t <= EVENT_TTL_MS; });
+                if (S.events.length !== before) markDirty();
+            }
+
+            function start(pair) {
+                var p = (pair || 'BTCUSDT').toUpperCase();
+                var base = p.replace(/USDT$/, '').replace(/USD$/, '');
+                var changed = (p !== S.pair);
+                S.session += 1;
+                S.pair = p;
+                S.base = base || 'BTC';
+                S.visible = loadVisiblePref();
+                S.grid = null;
+                S.clusters = [];
+                S.hlLines = [];
+                S.hlLinesNear = [];
+                S.events = [];
+                S.depthBand = null;
+                S.status = 'idle';
+                if (!attachChart()) {
+                    // Chart belum siap (boot masih jalan) — lifecycle akan
+                    // memanggil start lagi saat LIVE.
+                    return false;
+                }
+                syncToggleUi();
+                clearPriceLines();
+                if (S.pollTimer) clearInterval(S.pollTimer);
+                if (S.hlTimer) clearInterval(S.hlTimer);
+                if (S.tickTimer) clearInterval(S.tickTimer);
+                if (S.visible) {
+                    refresh();
+                    refreshHl();
+                    connectForceOrder();
+                    S.pollTimer = setInterval(function () { refresh(); }, POLL_MS);
+                    S.hlTimer = setInterval(function () { refreshHl(); }, HL_POLL_MS);
+                } else {
+                    disconnectForceOrder();
+                    renderLegend();
+                }
+                S.tickTimer = setInterval(tick, 1000);
+                return true;
+            }
+
+            function stop() {
+                S.session += 1;
+                if (S.pollTimer) clearInterval(S.pollTimer);
+                if (S.hlTimer) clearInterval(S.hlTimer);
+                if (S.tickTimer) clearInterval(S.tickTimer);
+                S.pollTimer = S.hlTimer = S.tickTimer = null;
+                disconnectForceOrder();
+                clearPriceLines();
+            }
+
+            function setVisible(v) {
+                S.visible = !!v;
+                saveVisiblePref();
+                syncToggleUi();
+                if (S.visible) {
+                    S.session += 1;
+                    refresh();
+                    refreshHl();
+                    connectForceOrder();
+                    if (!S.pollTimer) S.pollTimer = setInterval(function () { refresh(); }, POLL_MS);
+                    if (!S.hlTimer) S.hlTimer = setInterval(function () { refreshHl(); }, HL_POLL_MS);
+                    markDirty();
+                } else {
+                    disconnectForceOrder();
+                    if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
+                    if (S.hlTimer) { clearInterval(S.hlTimer); S.hlTimer = null; }
+                    clearPriceLines();
+                    renderLegend();
+                    if (S.ctx && S.canvas) S.ctx.clearRect(0, 0, S.canvas.width, S.canvas.height);
+                }
+            }
+
+            return {
+                start: start,
+                stop: stop,
+                setVisible: setVisible,
+                refresh: refresh,
+                refreshHl: refreshHl,
+                attachChart: attachChart,
+                markDirty: markDirty,
+                isVisible: function () { return S.visible; },
+                getState: function () {
+                    return {
+                        visible: S.visible, pair: S.pair, status: S.status,
+                        source: S.source, updatedAt: S.updatedAt,
+                        clusters: S.clusters, hlCount: S.hlLines.length,
+                        events: S.events.length
+                    };
+                },
+                // exposed for tests
+                _intensityColor: intensityColor
+            };
+        })();
+    }
+
+    return {
+        LEVERAGE_MIX: LEVERAGE_MIX,
+        MAINTENANCE_MARGIN: MAINTENANCE_MARGIN,
+        BUCKETS_24H: BUCKETS_24H,
+        PRICE_LEVELS: PRICE_LEVELS,
+        liquidationPrice: liquidationPrice,
+        buildIntensityGrid: buildIntensityGrid,
+        aggregateLevels: aggregateLevels,
+        topClusters: topClusters,
+        clusterValueNear: clusterValueNear,
+        formatUsdShort: formatUsdShort,
+        formatUsdCompact: formatUsdCompact,
+        formatPriceShort: formatPriceShort,
+        formatClock: formatClock,
+        Heatmap: Heatmap,
+        // Alias browser API di top level supaya pemanggil (chartSetup.js,
+        // chartLifecycle.js) bisa memakai LiquidationHeatmap.attachChart /
+        // .start / .markDirty langsung tanpa .Heatmap. Di Node Heatmap = null
+        // (tanpa DOM) — alias jadi undefined, inti murni tetap jalan.
+        start: Heatmap ? Heatmap.start : undefined,
+        stop: Heatmap ? Heatmap.stop : undefined,
+        setVisible: Heatmap ? Heatmap.setVisible : undefined,
+        refresh: Heatmap ? Heatmap.refresh : undefined,
+        refreshHl: Heatmap ? Heatmap.refreshHl : undefined,
+        attachChart: Heatmap ? Heatmap.attachChart : undefined,
+        markDirty: Heatmap ? Heatmap.markDirty : undefined,
+        isVisible: Heatmap ? Heatmap.isVisible : undefined,
+        getState: Heatmap ? Heatmap.getState : undefined
+    };
+});

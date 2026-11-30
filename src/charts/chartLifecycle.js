@@ -509,6 +509,13 @@
                 fn({ pair: currentConfig().pair, tf: currentConfig().tf, historySession: state.historySession });
             }
         } catch (e) { /* background enrichment must never break the chart */ }
+        // Heatmap likuidasi: mulai polling OI + garis wallet Hyperliquid.
+        // Best-effort — gagal start tidak boleh merusak chart.
+        try {
+            const HM = (root && root.LiquidationHeatmap) ||
+                (typeof LiquidationHeatmap !== 'undefined' ? LiquidationHeatmap : null);
+            if (HM && typeof HM.start === 'function') HM.start(currentConfig().pair);
+        } catch (e) { /* heatmap must never break the chart */ }
     }
 
     function markFeedError(message) {

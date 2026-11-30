@@ -1,0 +1,74 @@
+{
+  "generatedAt": "2026-11-30T08:46:28.074Z",
+  "symbol": "BTCUSDT",
+  "criteria": {
+    "tape": "hit = sweep +-0.5% + OKX liq >= $100k dalam +-0.5% harga, window 6 jam; hanya prediksi yang window-nya tertutup penuh tape",
+    "proxy": "hit = sweep +-0.5% + OI turun >= $30 jt dalam 2 jam setelah sapuan (strict: >= $100 jt)"
+  },
+  "data": {
+    "candles": 672,
+    "oiRows": 672,
+    "lsRows": 5000,
+    "okxEvents": 22,
+    "okxTapeSpanHours": 21.31,
+    "okxTotalUsd": 146009029
+  },
+  "model": {
+    "tape": {
+      "n": 31,
+      "hits": 14,
+      "hitRate": 0.45161290322580644,
+      "sweeps": 23,
+      "sweepRate": 0.7419354838709677,
+      "medianErrUsd": 76.14014046960801,
+      "medianErrPct": 0.001267608761588138,
+      "matchedUsdUnique": 79655542
+    },
+    "proxy30m": {
+      "n": 348,
+      "hits": 64,
+      "hitRate": 0.1839080459770115,
+      "sweeps": 207,
+      "sweepRate": 0.5948275862068966
+    },
+    "proxy100m": {
+      "n": 348,
+      "hits": 13,
+      "hitRate": 0.03735632183908046,
+      "sweeps": 207,
+      "sweepRate": 0.5948275862068966
+    }
+  },
+  "baseline": {
+    "tape": {
+      "n": 105,
+      "hits": 30,
+      "hitRate": 0.2857142857142857,
+      "sweeps": 87,
+      "sweepRate": 0.8285714285714286,
+      "medianErrUsd": 94.20887500000026,
+      "medianErrPct": 0.0015544390397336494,
+      "matchedUsdUnique": 143619666
+    },
+    "proxy30m": {
+      "n": 1051,
+      "hits": 207,
+      "hitRate": 0.19695528068506185,
+      "sweeps": 637,
+      "sweepRate": 0.6060894386298763
+    },
+    "proxy100m": {
+      "n": 1051,
+      "hits": 47,
+      "hitRate": 0.04471931493815414,
+      "sweeps": 637,
+      "sweepRate": 0.6060894386298763
+    }
+  },
+  "notes": [
+    "OKX tape hanya ~22 event / ~21 jam dan tidak mencakup semua likuidasi — hit-rate tape mengecilkan (understate) akurasi sebenarnya; n kecil = noisy.",
+    "Proxy OI-drop ikut menghitung penutupan sukarela — baca sebagai \"level itu penting\", bukan bukti likuidasi.",
+    "Input estimator dari Bybit (fapi Binance geo-block dari VM ini); engine browser memakai Binance primer + fallback Bybit — model dan parameternya sama.",
+    "Distribusi leverage adalah asumsi (5x:15%, 10x:30%, 20x:30%, 50x:20%, 100x:5%); mm 0,5%."
+  ]
+}

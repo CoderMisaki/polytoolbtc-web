@@ -200,8 +200,15 @@ function applyChartSize() {
         if (!(h > 0) && vh > 0) h = Math.max(420, Math.floor(vh * 0.62));
     }
     if (!(h > 0) || !(w > 0) || !chart || !rsiChart) return false;
+    // Strip legend heatmap (bila aktif) mengambil ruang vertikal di dalam
+    // container — kurangi dari tinggi chart utama supaya RSI tidak terpotong.
+    var liqH = 0;
     try {
-        chart.applyOptions({ width: w, height: Math.max(h - 140, 100) });
+        var liqLeg = typeof document !== 'undefined' ? document.getElementById('liq-legend') : null;
+        if (liqLeg) liqH = liqLeg.offsetHeight || 0;
+    } catch (e) { liqH = 0; }
+    try {
+        chart.applyOptions({ width: w, height: Math.max(h - 140 - liqH, 100) });
         rsiChart.applyOptions({ width: w, height: 140 });
     } catch (e) {
         return false;
@@ -375,7 +382,7 @@ function setupChart() {
     chart = LightweightCharts.createChart(mainChartDom, {
         width: w, 
         height: Math.max(h - 140, 100), 
-        layout: { background: { type: 'solid', color: '#000000' }, textColor: '#a1a1aa', fontSize: 11 },
+        layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#a1a1aa', fontSize: 11 },
         grid: { vertLines: { color: 'rgba(39, 39, 42, 0.2)' }, horzLines: { color: 'rgba(39, 39, 42, 0.2)' } },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal }, 
         rightPriceScale: { borderColor: '#27272a', autoScale: true, scaleMargins: { top: 0.1, bottom: 0.2 } }, 
@@ -484,6 +491,13 @@ function setupChart() {
             disposeChartInstances();
             return false;
         }
+        // Heatmap likuidasi: canvas di belakang candle (chart dibuat transparan
+        // di atas). Best-effort — gagal attach tidak boleh merusak chart.
+        try {
+            if (typeof LiquidationHeatmap !== 'undefined' && LiquidationHeatmap && typeof LiquidationHeatmap.attachChart === 'function') {
+                LiquidationHeatmap.attachChart();
+            }
+        } catch (e) { /* heatmap must never break the chart */ }
         setLastChartCreateError(null);
         return true;
     } catch (e) {
@@ -636,6 +650,7 @@ function renderChartWindow(opts = {}) {
         }
 
         pushChartData(data, windowStart);
+        try { if (typeof LiquidationHeatmap !== 'undefined' && LiquidationHeatmap && typeof LiquidationHeatmap.markDirty === 'function') LiquidationHeatmap.markDirty(); } catch (e) {}
         if (series.candle) series.candle.setMarkers(buildChartMarkers(data, windowStart));
 
         if (previousRange) {

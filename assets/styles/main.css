@@ -2468,3 +2468,31 @@ input[type=range]:focus { outline: none; }
 @media (max-width: 480px) {
     .modal-content--bandar { max-width: 100%; }
 }
+
+/* ---- Peta Panas Likuidasi (estimasi dari OI publik; bukan data Coinglass) ---- */
+#liq-heatmap-canvas { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.liq-toggle { position: absolute; top: 8px; left: 8px; z-index: 5; min-height: 44px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 1; color: #e4e4e7; background: rgba(9, 9, 11, 0.85); border: 1px solid #3f3f46; border-radius: 6px; cursor: pointer; }
+.liq-toggle:hover { border-color: #71717a; }
+.liq-toggle:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+.liq-toggle.is-off { color: #a1a1aa; }
+.liq-pill { position: absolute; z-index: 5; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 1.35; white-space: nowrap; color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.28); pointer-events: none; }
+.liq-pill-short { background: rgba(127, 29, 29, 0.92); }
+.liq-pill-long { background: rgba(20, 83, 45, 0.92); }
+.liq-pill.is-hidden { display: none; }
+.liq-hl-chips { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.liq-chip { position: absolute; left: 8px; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap; color: #67e8f9; background: rgba(0, 0, 0, 0.85); }
+.liq-legend { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 10px; font-size: 11px; line-height: 1.4; color: #a1a1aa; background: #000000; border-top: 1px solid var(--border-color); }
+.liq-legend.is-off { color: #71717a; }
+.liq-legend-title { color: #e4e4e7; font-weight: 600; white-space: nowrap; }
+.liq-legend-grad { display: inline-flex; align-items: center; gap: 6px; }
+.liq-legend-bar { display: inline-flex; width: 110px; height: 8px; border-radius: 2px; overflow: hidden; }
+.liq-legend-bar i { flex: 1 1 0; height: 8px; }
+.liq-legend-min, .liq-legend-max { font-size: 11px; color: #a1a1aa; white-space: nowrap; }
+.liq-legend-meta { }
+.liq-legend-note { color: #a1a1aa; }
+.liq-legend-error { color: #fca5a5; }
+.liq-legend-sep { color: #52525b; }
+@media (max-width: 480px) {
+    .liq-legend { padding: 5px 8px; gap: 2px 8px; }
+    .liq-legend-bar { width: 84px; }
+}
