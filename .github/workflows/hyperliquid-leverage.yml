@@ -114,16 +114,32 @@ jobs:
           # Each cycle's files fully replace the previous cycle's, so
           # overwriting is correct; the concurrency group serializes
           # this workflow's runs, so two pushes cannot race each other.
+          # BUT snapshot.yml commits to main on its own schedule, so
+          # origin/main still moves under this job: run 46572922437
+          # failed 1 Dec 2026 because `git checkout -B` refuses to
+          # switch branches while the two data files are locally
+          # modified (snapshot commit 90b9994 landed mid-run). The
+          # local copies are already saved to /tmp, so discard them
+          # with `git restore` before the branch switch, and retry
+          # the whole fetch/commit/push cycle if the push itself
+          # loses a race to another commit landing in between.
           cp data/hyperliquid-leverage.json /tmp/hl-lev.json
           cp data/hyperliquid-positions.json /tmp/hl-pos.json
-          git fetch origin main
-          git checkout -B main origin/main
-          cp /tmp/hl-lev.json data/hyperliquid-leverage.json
-          cp /tmp/hl-pos.json data/hyperliquid-positions.json
-          git add data/hyperliquid-leverage.json data/hyperliquid-positions.json
-          git diff --cached --quiet && exit 0
-          git commit -m "hyperliquid-leverage: auto"
-          git push origin main
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git restore data/hyperliquid-leverage.json data/hyperliquid-positions.json
+            git checkout -B main origin/main
+            cp /tmp/hl-lev.json data/hyperliquid-leverage.json
+            cp /tmp/hl-pos.json data/hyperliquid-positions.json
+            git add data/hyperliquid-leverage.json data/hyperliquid-positions.json
+            git diff --cached --quiet && exit 0
+            git commit -m "hyperliquid-leverage: auto"
+            git push origin main && exit 0
+            echo "push attempt $attempt failed, retrying in 5s"
+            sleep 5
+          done
+          echo "push failed after 3 attempts" >&2
+          exit 1
       - name: Job summary
         run: |
           node -e "const fs=require('fs'); const j=JSON.parse(fs.readFileSync('./data/hyperliquid-positions.json','utf8')); const s=j.sample; const sh=s.shards||{}; const pct=(100*s.rateLimitEvents/Math.max(s.sampledWallets,1)).toFixed(2); const lines=['## Hyperliquid census '+j.generatedAt,'','- Wallets: '+s.sampledWallets+' attempted, '+s.walletsOk+' ok, '+s.walletsWithPositions+' with positions','- Positions: '+s.positionsTotal+' ('+s.positionsWithLiqPx+' with liqPx), notional $'+(s.totalNotionalUsd/1e6).toFixed(1)+'M','- Shards: '+(sh.present??'?')+'/'+(sh.total??'?')+' present, missing: '+((sh.missing||[]).join(',')||'none'),'- 429 events: '+s.rateLimitEvents+' ('+pct+'% of wallets attempted), errors: '+s.errors,'- History entries: '+j.history.length]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n')+'\n');"
