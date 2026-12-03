@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-03T01:54:05.196Z",
+  "generatedAt": "2026-12-03T02:05:04.763Z",
   "source": "hyperliquid-api",
   "method": "leaderboard-census",
   "sample": {
     "discoveredAddresses": 43017,
     "sampledWallets": 43017,
-    "walletsOk": 43017,
-    "walletsWithPositions": 6966,
+    "walletsOk": 43016,
+    "walletsWithPositions": 6965,
     "walletsWithPositionsPct": 16.2,
     "positionsTotal": 27752,
-    "totalNotionalUsd": 5454063322.83,
+    "totalNotionalUsd": 5454334928.66,
     "coins": [
       "0G",
       "2Z",
@@ -194,27 +194,27 @@
     ],
     "discoveryWindowSecs": 0,
     "leaderboardRows": 47256,
-    "leaderboardDownloadSecs": 0.8,
+    "leaderboardDownloadSecs": 0.9,
     "strata": [
       {
         "label": ">$100k",
         "sampled": 11515,
-        "withPositions": 3291
+        "withPositions": 3293
       },
       {
         "label": "$1k-$100k",
         "sampled": 9370,
-        "withPositions": 2962
+        "withPositions": 2953
       },
       {
         "label": "<$1k",
         "sampled": 22132,
-        "withPositions": 713
+        "withPositions": 719
       }
     ],
-    "rateLimitEvents": 42,
-    "errors": 0,
-    "elapsedSecs": 492.5,
+    "rateLimitEvents": 19,
+    "errors": 1,
+    "elapsedSecs": 541.9,
     "fetchSecondsPer100Wallets": 0.7,
     "shards": {
       "total": 9,
@@ -224,10 +224,10 @@
         {
           "index": 0,
           "attempted": 4780,
-          "ok": 4780,
-          "rateLimitEvents": 28,
-          "errors": 0,
-          "fetchSecs": 223.6
+          "ok": 4779,
+          "rateLimitEvents": 16,
+          "errors": 1,
+          "fetchSecs": 267.1
         },
         {
           "index": 1,
@@ -235,7 +235,7 @@
           "ok": 4780,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 261
+          "fetchSecs": 282.1
         },
         {
           "index": 2,
@@ -243,7 +243,7 @@
           "ok": 4780,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 292.3
+          "fetchSecs": 275.5
         },
         {
           "index": 3,
@@ -251,15 +251,15 @@
           "ok": 4780,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 281.1
+          "fetchSecs": 317.1
         },
         {
           "index": 4,
           "attempted": 4780,
           "ok": 4780,
-          "rateLimitEvents": 14,
+          "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 261.1
+          "fetchSecs": 287.6
         },
         {
           "index": 5,
@@ -267,7 +267,7 @@
           "ok": 4780,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 275.7
+          "fetchSecs": 289.5
         },
         {
           "index": 6,
@@ -275,15 +275,15 @@
           "ok": 4779,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 249.7
+          "fetchSecs": 291
         },
         {
           "index": 7,
           "attempted": 4779,
           "ok": 4779,
-          "rateLimitEvents": 0,
+          "rateLimitEvents": 3,
           "errors": 0,
-          "fetchSecs": 316.3
+          "fetchSecs": 260.6
         },
         {
           "index": 8,
@@ -291,116 +291,116 @@
           "ok": 4779,
           "rateLimitEvents": 0,
           "errors": 0,
-          "fetchSecs": 291.7
+          "fetchSecs": 312.3
         }
       ]
     }
   },
   "markPrices": {
-    "BTC": 59525.5,
-    "ETH": 1666.45,
-    "HYPE": 63.8185,
-    "SOL": 71.2965,
-    "ZEC": 778.155,
-    "NEAR": 3.15925,
-    "LIT": 2.6705,
-    "XRP": 0.932515,
-    "PUMP": 0.002849,
-    "XMR": 391.695,
-    "VVV": 23.2935,
-    "ZRO": 1.04635,
-    "ONDO": 0.278905,
-    "ATOM": 1.1627,
-    "DYDX": 0.07145,
-    "AVAX": 6.4389,
-    "BNB": 563.035,
-    "APE": 0.05756,
-    "OP": 0.07317,
-    "LTC": 41.7665,
-    "ARB": 0.11782,
-    "DOGE": 0.058164,
-    "INJ": 6.1397,
-    "SUI": 0.66536,
-    "kPEPE": 0.003387,
-    "CRV": 0.17306,
-    "LDO": 0.23768,
-    "LINK": 8.91675,
-    "STX": 0.26141,
-    "BCH": 216.47,
-    "APT": 0.38,
-    "AAVE": 95.3545,
-    "WLD": 0.24301,
-    "TRX": 0.291115,
-    "kSHIB": 0.00363,
-    "UNI": 4.82585,
-    "SEI": 0.03574,
-    "RUNE": 0.56914,
-    "DOT": 0.66421,
-    "KAS": 0.025628,
-    "BLUR": 0.003913,
-    "TIA": 0.33014,
-    "ADA": 0.14435,
-    "PENDLE": 1.19015,
-    "FET": 0.12067,
-    "MEME": 0.000559,
-    "FIL": 0.51831,
-    "PYTH": 0.048861,
-    "kBONK": 0.002128,
-    "JUP": 0.2312,
-    "JTO": 0.22775,
-    "WIF": 0.13815,
-    "CAKE": 1.5363,
-    "ETC": 5.5442,
-    "W": 0.00897,
-    "STRK": 0.02493,
-    "TAO": 183.055,
-    "ETHFI": 0.46747,
-    "ENA": 0.107035,
-    "SAGA": 0.01402,
-    "HBAR": 0.050006,
-    "POPCAT": 0.028172,
-    "EIGEN": 0.1061,
-    "ZK": 0.005992,
-    "RENDER": 1.2702,
-    "POL": 0.074609,
-    "GOAT": 0.011712,
-    "GRASS": 0.36593,
-    "XLM": 0.121125,
-    "ALGO": 0.079787,
-    "VIRTUAL": 0.36019,
-    "PENGU": 0.004457,
-    "FARTCOIN": 0.08496,
-    "SPX": 0.27727,
-    "S": 0.027447,
-    "MORPHO": 1.5602,
-    "TRUMP": 0.77078,
-    "MELANIA": 0.04918,
-    "BERA": 0.07467,
-    "KAITO": 0.159665,
-    "NIL": 0.041303,
-    "PAXG": 3638.55,
-    "INIT": 0.097527,
-    "SYRUP": 0.07504,
-    "XPL": 0.045593,
-    "WLFI": 0.012898,
-    "SKY": 0.05121,
-    "ASTER": 0.471125,
-    "STBL": 0.01958,
-    "MON": 0.00917,
-    "MET": 0.17463,
-    "MEGA": 0.038793,
-    "CC": 0.075642,
-    "ICP": 1.96785,
-    "AERO": 0.38368,
-    "DASH": 34.9645,
-    "CHIP": 0.028592,
-    "GRAM": 0.93187,
-    "PONS": 0.12537,
-    "USELESS": 0.10011,
-    "PURR": 0.075659,
-    "XTEN": 0.125565,
-    "CASHCAT": 0.058639,
-    "MNT": 0.38175
+    "BTC": 59620.5,
+    "ETH": 1669.65,
+    "HYPE": 64.04,
+    "SOL": 71.3885,
+    "ZEC": 782.775,
+    "NEAR": 3.16825,
+    "LIT": 2.6826,
+    "XRP": 0.933655,
+    "PUMP": 0.002863,
+    "XMR": 391.88,
+    "VVV": 23.364,
+    "ZRO": 1.04995,
+    "ONDO": 0.279645,
+    "ATOM": 1.1688,
+    "DYDX": 0.07157,
+    "AVAX": 6.4506,
+    "BNB": 563.96,
+    "APE": 0.05679,
+    "OP": 0.07351,
+    "LTC": 41.762,
+    "ARB": 0.11831,
+    "DOGE": 0.058263,
+    "INJ": 6.15435,
+    "SUI": 0.66671,
+    "kPEPE": 0.003391,
+    "CRV": 0.17425,
+    "LDO": 0.2381,
+    "LINK": 8.93725,
+    "STX": 0.26203,
+    "BCH": 216.645,
+    "APT": 0.3815,
+    "AAVE": 95.727,
+    "WLD": 0.24396,
+    "TRX": 0.291255,
+    "kSHIB": 0.003636,
+    "UNI": 4.84225,
+    "SEI": 0.03586,
+    "RUNE": 0.57046,
+    "DOT": 0.66574,
+    "KAS": 0.025688,
+    "BLUR": 0.003888,
+    "TIA": 0.33147,
+    "ADA": 0.144615,
+    "PENDLE": 1.19415,
+    "FET": 0.121215,
+    "MEME": 0.000538,
+    "FIL": 0.51897,
+    "PYTH": 0.048976,
+    "kBONK": 0.00213,
+    "JUP": 0.231935,
+    "JTO": 0.22845,
+    "WIF": 0.13849,
+    "CAKE": 1.5395,
+    "ETC": 5.55,
+    "W": 0.00899,
+    "STRK": 0.02502,
+    "TAO": 183.855,
+    "ETHFI": 0.46906,
+    "ENA": 0.107605,
+    "SAGA": 0.01405,
+    "HBAR": 0.050185,
+    "POPCAT": 0.028227,
+    "EIGEN": 0.1065,
+    "ZK": 0.006022,
+    "RENDER": 1.2725,
+    "POL": 0.074823,
+    "GOAT": 0.011775,
+    "GRASS": 0.36518,
+    "XLM": 0.12139,
+    "ALGO": 0.07983,
+    "VIRTUAL": 0.36239,
+    "PENGU": 0.004469,
+    "FARTCOIN": 0.08518,
+    "SPX": 0.27735,
+    "S": 0.027508,
+    "MORPHO": 1.5649,
+    "TRUMP": 0.77109,
+    "MELANIA": 0.04929,
+    "BERA": 0.07457,
+    "KAITO": 0.160555,
+    "NIL": 0.041494,
+    "PAXG": 3662.15,
+    "INIT": 0.09791,
+    "SYRUP": 0.07532,
+    "XPL": 0.04571,
+    "WLFI": 0.012837,
+    "SKY": 0.051406,
+    "ASTER": 0.471825,
+    "STBL": 0.01964,
+    "MON": 0.009294,
+    "MET": 0.175015,
+    "MEGA": 0.038835,
+    "CC": 0.07601,
+    "ICP": 1.96845,
+    "AERO": 0.38416,
+    "DASH": 35.078,
+    "CHIP": 0.028726,
+    "GRAM": 0.937755,
+    "PONS": 0.12551,
+    "USELESS": 0.100975,
+    "PURR": 0.075892,
+    "XTEN": 0.125125,
+    "CASHCAT": 0.060179,
+    "MNT": 0.38219
   },
   "leverage": {
     "buckets": [
@@ -419,16 +419,16 @@
       "100+x"
     ],
     "cross": [
-      657,
+      658,
       493,
-      5315,
-      6505,
-      7545,
-      105,
+      5317,
+      6506,
+      7541,
+      104,
       2271,
-      490,
-      66,
-      854,
+      489,
+      65,
+      856,
       0,
       0,
       0
@@ -436,14 +436,14 @@
     "isolated": [
       679,
       367,
-      800,
+      799,
       688,
-      488,
+      487,
       44,
-      123,
+      121,
       74,
       33,
-      155,
+      160,
       0,
       0,
       0
@@ -452,7 +452,7 @@
     "crossSharePct": 87.6,
     "isolatedSharePct": 12.4,
     "median": 5,
-    "mean": 8.92,
+    "mean": 8.93,
     "byCoin": {
       "BTC": {
         "buckets": [
@@ -474,13 +474,13 @@
           33,
           49,
           116,
-          174,
+          175,
           220,
-          61,
+          60,
           648,
-          52,
-          66,
-          854,
+          51,
+          65,
+          856,
           0,
           0,
           0
@@ -492,17 +492,17 @@
           137,
           113,
           27,
-          58,
+          57,
           25,
           33,
-          155,
+          160,
           0,
           0,
           0
         ],
-        "total": 2988,
+        "total": 2992,
         "median": 20,
-        "mean": 22.53
+        "mean": 22.56
       },
       "ETH": {
         "buckets": [
@@ -527,7 +527,7 @@
           108,
           134,
           30,
-          456,
+          457,
           438,
           0,
           0,
@@ -550,7 +550,7 @@
           0,
           0
         ],
-        "total": 1560,
+        "total": 1561,
         "median": 20,
         "mean": 16.37
       },
@@ -590,9 +590,9 @@
           11,
           29,
           40,
-          19,
+          18,
           9,
-          40,
+          39,
           0,
           0,
           0,
@@ -600,7 +600,7 @@
           0,
           0
         ],
-        "total": 919,
+        "total": 917,
         "median": 20,
         "mean": 14.79
       },
@@ -775,7 +775,7 @@
           5,
           15,
           16,
-          206,
+          205,
           0,
           2,
           0,
@@ -800,7 +800,7 @@
           0,
           0
         ],
-        "total": 266,
+        "total": 265,
         "median": 10,
         "mean": 8.81
       },
@@ -889,7 +889,7 @@
           4,
           0,
           1,
-          1,
+          2,
           0,
           0,
           0,
@@ -900,9 +900,9 @@
           0,
           0
         ],
-        "total": 73,
+        "total": 74,
         "median": 5,
-        "mean": 4.9
+        "mean": 4.91
       },
       "OP": {
         "buckets": [
@@ -1075,7 +1075,7 @@
           5,
           15,
           17,
-          255,
+          256,
           0,
           2,
           0,
@@ -1100,7 +1100,7 @@
           0,
           0
         ],
-        "total": 318,
+        "total": 319,
         "median": 10,
         "mean": 8.97
       },
@@ -1477,7 +1477,7 @@
           33,
           39,
           3,
-          296,
+          295,
           0,
           0,
           0,
@@ -1500,9 +1500,9 @@
           0,
           0
         ],
-        "total": 470,
+        "total": 469,
         "median": 20,
-        "mean": 15.28
+        "mean": 15.27
       },
       "BCH": {
         "buckets": [
@@ -1839,7 +1839,7 @@
           3,
           4,
           9,
-          3,
+          2,
           6,
           0,
           0,
@@ -1850,9 +1850,9 @@
           0,
           0
         ],
-        "total": 318,
+        "total": 317,
         "median": 10,
-        "mean": 8.53
+        "mean": 8.54
       },
       "SEI": {
         "buckets": [
@@ -1974,7 +1974,7 @@
           5,
           6,
           20,
-          250,
+          249,
           0,
           0,
           2,
@@ -2000,7 +2000,7 @@
           0,
           0
         ],
-        "total": 301,
+        "total": 300,
         "median": 5,
         "mean": 4.74
       },
@@ -2225,7 +2225,7 @@
           4,
           16,
           17,
-          222,
+          221,
           0,
           2,
           0,
@@ -2250,7 +2250,7 @@
           0,
           0
         ],
-        "total": 274,
+        "total": 273,
         "median": 10,
         "mean": 8.99
       },
@@ -3074,8 +3074,8 @@
           5,
           12,
           28,
-          52,
-          280,
+          53,
+          279,
           0,
           2,
           0,
@@ -3102,7 +3102,7 @@
         ],
         "total": 412,
         "median": 10,
-        "mean": 8.17
+        "mean": 8.16
       },
       "SAGA": {
         "buckets": [
@@ -3674,7 +3674,7 @@
           48,
           61,
           218,
-          292,
+          293,
           1381,
           0,
           2,
@@ -3700,7 +3700,7 @@
           0,
           0
         ],
-        "total": 2346,
+        "total": 2347,
         "median": 10,
         "mean": 7.76
       },
@@ -4025,7 +4025,7 @@
           2,
           20,
           18,
-          150,
+          149,
           0,
           2,
           0,
@@ -4050,7 +4050,7 @@
           0,
           0
         ],
-        "total": 222,
+        "total": 221,
         "median": 10,
         "mean": 8.46
       },
@@ -4471,7 +4471,7 @@
           "100+x"
         ],
         "cross": [
-          7,
+          8,
           8,
           39,
           79,
@@ -4500,9 +4500,9 @@
           0,
           0
         ],
-        "total": 455,
+        "total": 456,
         "median": 10,
-        "mean": 7.65
+        "mean": 7.63
       },
       "XPL": {
         "buckets": [
@@ -4774,8 +4774,8 @@
           15,
           28,
           67,
-          159,
-          629,
+          160,
+          628,
           0,
           2,
           0,
@@ -4789,7 +4789,7 @@
           11,
           16,
           38,
-          57,
+          58,
           56,
           0,
           0,
@@ -4800,7 +4800,7 @@
           0,
           0
         ],
-        "total": 1078,
+        "total": 1079,
         "median": 10,
         "mean": 7.9
       },
@@ -4824,7 +4824,7 @@
           5,
           7,
           32,
-          169,
+          170,
           0,
           0,
           2,
@@ -4850,7 +4850,7 @@
           0,
           0
         ],
-        "total": 240,
+        "total": 241,
         "median": 5,
         "mean": 4.46
       },
@@ -5073,7 +5073,7 @@
         "cross": [
           2,
           2,
-          143,
+          144,
           0,
           0,
           0,
@@ -5100,9 +5100,9 @@
           0,
           0
         ],
-        "total": 162,
+        "total": 163,
         "median": 3,
-        "mean": 3.14
+        "mean": 3.13
       },
       "LIT": {
         "buckets": [
@@ -5139,7 +5139,7 @@
           9,
           10,
           13,
-          26,
+          25,
           0,
           0,
           0,
@@ -5150,7 +5150,7 @@
           0,
           0
         ],
-        "total": 429,
+        "total": 428,
         "median": 5,
         "mean": 4.45
       },
@@ -5174,7 +5174,7 @@
           15,
           13,
           22,
-          268,
+          265,
           0,
           0,
           2,
@@ -5200,9 +5200,9 @@
           0,
           0
         ],
-        "total": 357,
+        "total": 354,
         "median": 5,
-        "mean": 4.57
+        "mean": 4.56
       },
       "DASH": {
         "buckets": [
@@ -5373,7 +5373,7 @@
         "cross": [
           2,
           8,
-          156,
+          157,
           0,
           0,
           0,
@@ -5400,7 +5400,7 @@
           0,
           0
         ],
-        "total": 192,
+        "total": 193,
         "median": 3,
         "mean": 3.02
       },
@@ -5659,622 +5659,628 @@
   "liquidationPx": {
     "BTC": {
       "long": {
-        "count": 1396,
-        "notionalUsd": 876887599.8,
+        "count": 1400,
+        "notionalUsd": 877675794.75,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
             "count": 509,
-            "notionalUsd": 305165817.96
+            "notionalUsd": 306282572.47
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
-            "count": 16,
-            "notionalUsd": 3578734.18
+            "count": 15,
+            "notionalUsd": 3548569.21
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 17,
-            "notionalUsd": 15836734.78
+            "count": 21,
+            "notionalUsd": 17173786.22
           },
           {
             "distPctLo": -28,
             "distPctHi": -27,
             "count": 16,
-            "notionalUsd": 54419068.87
+            "notionalUsd": 54852260.65
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 14,
-            "notionalUsd": 4394048.3
+            "count": 15,
+            "notionalUsd": 5176794.62
           },
           {
             "distPctLo": -26,
             "distPctHi": -25,
-            "count": 16,
-            "notionalUsd": 17591121.03
+            "count": 17,
+            "notionalUsd": 15962318.76
           },
           {
             "distPctLo": -25,
             "distPctHi": -24,
-            "count": 18,
-            "notionalUsd": 1964059.66
+            "count": 19,
+            "notionalUsd": 16321689.38
           },
           {
             "distPctLo": -24,
             "distPctHi": -23,
-            "count": 38,
-            "notionalUsd": 29458214.55
+            "count": 34,
+            "notionalUsd": 18225491.77
           },
           {
             "distPctLo": -23,
             "distPctHi": -22,
             "count": 13,
-            "notionalUsd": 5029829.79
+            "notionalUsd": 1186969.14
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
-            "count": 20,
-            "notionalUsd": 9849142.84
+            "count": 25,
+            "notionalUsd": 12112815.47
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
             "count": 22,
-            "notionalUsd": 20373255.76
+            "notionalUsd": 23658131.56
           },
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 31,
-            "notionalUsd": 10120246.65
+            "count": 24,
+            "notionalUsd": 4417485.74
           },
           {
             "distPctLo": -19,
             "distPctHi": -18,
             "count": 17,
-            "notionalUsd": 12504036.66
+            "notionalUsd": 12165933.29
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 29,
-            "notionalUsd": 12125877.98
+            "count": 31,
+            "notionalUsd": 12226421.04
           },
           {
             "distPctLo": -17,
             "distPctHi": -16,
-            "count": 28,
-            "notionalUsd": 7362809.56
+            "count": 29,
+            "notionalUsd": 8370710.73
           },
           {
             "distPctLo": -16,
             "distPctHi": -15,
             "count": 29,
-            "notionalUsd": 60448386.32
+            "notionalUsd": 59451223.18
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
-            "count": 22,
-            "notionalUsd": 3921068.65
+            "count": 21,
+            "notionalUsd": 4037657.25
           },
           {
             "distPctLo": -14,
             "distPctHi": -13,
-            "count": 30,
-            "notionalUsd": 7345064.83
+            "count": 33,
+            "notionalUsd": 10308606.68
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
-            "count": 23,
-            "notionalUsd": 13350857.32
+            "count": 19,
+            "notionalUsd": 10143071.8
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
-            "count": 27,
-            "notionalUsd": 7512978.11
+            "count": 30,
+            "notionalUsd": 8336975.47
           },
           {
             "distPctLo": -11,
             "distPctHi": -10,
-            "count": 31,
-            "notionalUsd": 29452400.06
+            "count": 34,
+            "notionalUsd": 29181870.63
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 40,
-            "notionalUsd": 21198408.26
+            "count": 38,
+            "notionalUsd": 21230235.96
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 34,
-            "notionalUsd": 25010439.91
+            "count": 36,
+            "notionalUsd": 24927223.17
           },
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 39,
-            "notionalUsd": 69496992.86
+            "count": 43,
+            "notionalUsd": 70423726.24
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 31,
-            "notionalUsd": 3549958
+            "count": 26,
+            "notionalUsd": 2950709.91
           },
           {
             "distPctLo": -6,
             "distPctHi": -5,
-            "count": 35,
-            "notionalUsd": 31420227.04
+            "count": 33,
+            "notionalUsd": 32216762.05
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 39,
-            "notionalUsd": 15102360.03
+            "count": 49,
+            "notionalUsd": 23306051.06
           },
           {
             "distPctLo": -4,
             "distPctHi": -3,
-            "count": 66,
-            "notionalUsd": 37269790.03
+            "count": 61,
+            "notionalUsd": 31336738.7
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 71,
-            "notionalUsd": 29495221.02
+            "count": 68,
+            "notionalUsd": 27138665.8
           },
           {
             "distPctLo": -2,
             "distPctHi": -1,
-            "count": 75,
-            "notionalUsd": 12540448.78
+            "count": 73,
+            "notionalUsd": 11004326.79
           }
         ]
       },
       "short": {
-        "count": 1108,
-        "notionalUsd": 877675280.66,
+        "count": 1105,
+        "notionalUsd": 878444181.18,
         "bands": [
+          {
+            "distPctLo": -1,
+            "distPctHi": 0,
+            "count": 2,
+            "notionalUsd": 13445.53
+          },
           {
             "distPctLo": 0,
             "distPctHi": 1,
-            "count": 36,
-            "notionalUsd": 13909284.41
+            "count": 45,
+            "notionalUsd": 14126608.02
           },
           {
             "distPctLo": 1,
             "distPctHi": 2,
-            "count": 41,
-            "notionalUsd": 6284612.98
+            "count": 34,
+            "notionalUsd": 6066477.58
           },
           {
             "distPctLo": 2,
             "distPctHi": 3,
-            "count": 21,
-            "notionalUsd": 4009979.98
+            "count": 22,
+            "notionalUsd": 4405063.24
           },
           {
             "distPctLo": 3,
             "distPctHi": 4,
             "count": 31,
-            "notionalUsd": 11695959.45
+            "notionalUsd": 11295851.38
           },
           {
             "distPctLo": 4,
             "distPctHi": 5,
-            "count": 23,
-            "notionalUsd": 4414397.79
+            "count": 26,
+            "notionalUsd": 6185568.39
           },
           {
             "distPctLo": 5,
             "distPctHi": 6,
-            "count": 28,
-            "notionalUsd": 12870695.64
+            "count": 24,
+            "notionalUsd": 11687833.97
           },
           {
             "distPctLo": 6,
             "distPctHi": 7,
-            "count": 17,
-            "notionalUsd": 52096049.25
+            "count": 15,
+            "notionalUsd": 55115304.37
           },
           {
             "distPctLo": 7,
             "distPctHi": 8,
-            "count": 13,
-            "notionalUsd": 6582826.41
+            "count": 11,
+            "notionalUsd": 3761389.08
           },
           {
             "distPctLo": 8,
             "distPctHi": 9,
-            "count": 15,
-            "notionalUsd": 5120524.07
+            "count": 19,
+            "notionalUsd": 5084047.4
           },
           {
             "distPctLo": 9,
             "distPctHi": 10,
-            "count": 19,
-            "notionalUsd": 3150210.38
+            "count": 15,
+            "notionalUsd": 2446206.59
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 6,
-            "notionalUsd": 4643807.19
+            "count": 7,
+            "notionalUsd": 5796595.26
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
-            "count": 11,
-            "notionalUsd": 3181299.45
+            "count": 13,
+            "notionalUsd": 4257038.75
           },
           {
             "distPctLo": 12,
             "distPctHi": 13,
-            "count": 13,
-            "notionalUsd": 8123860.02
+            "count": 11,
+            "notionalUsd": 6111209.17
           },
           {
             "distPctLo": 13,
             "distPctHi": 14,
-            "count": 6,
-            "notionalUsd": 790719.33
+            "count": 7,
+            "notionalUsd": 586530.5
           },
           {
             "distPctLo": 14,
             "distPctHi": 15,
             "count": 8,
-            "notionalUsd": 1964163.44
+            "notionalUsd": 2353758.85
           },
           {
             "distPctLo": 15,
             "distPctHi": 16,
             "count": 7,
-            "notionalUsd": 3152849.74
+            "notionalUsd": 3242755.77
           },
           {
             "distPctLo": 16,
             "distPctHi": 17,
-            "count": 6,
-            "notionalUsd": 744256.93
+            "count": 4,
+            "notionalUsd": 214877.97
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 13,
-            "notionalUsd": 70193187.79
+            "count": 14,
+            "notionalUsd": 72349061.63
           },
           {
             "distPctLo": 18,
             "distPctHi": 19,
-            "count": 7,
-            "notionalUsd": 2597142.17
+            "count": 6,
+            "notionalUsd": 508972.96
           },
           {
             "distPctLo": 19,
             "distPctHi": 20,
-            "count": 9,
-            "notionalUsd": 2791808.24
+            "count": 11,
+            "notionalUsd": 2882309.47
           },
           {
             "distPctLo": 20,
             "distPctHi": 21,
-            "count": 10,
-            "notionalUsd": 15862973.02
+            "count": 9,
+            "notionalUsd": 16367176.81
           },
           {
             "distPctLo": 21,
             "distPctHi": 22,
-            "count": 7,
-            "notionalUsd": 21175047.88
+            "count": 8,
+            "notionalUsd": 21184176.35
           },
           {
             "distPctLo": 22,
             "distPctHi": 23,
-            "count": 7,
-            "notionalUsd": 727392.45
+            "count": 9,
+            "notionalUsd": 6831605.72
           },
           {
             "distPctLo": 23,
             "distPctHi": 24,
-            "count": 9,
-            "notionalUsd": 6688520.91
+            "count": 7,
+            "notionalUsd": 880119.18
           },
           {
             "distPctLo": 24,
             "distPctHi": 25,
             "count": 6,
-            "notionalUsd": 3582884.69
+            "notionalUsd": 6393175.85
           },
           {
             "distPctLo": 25,
             "distPctHi": 26,
-            "count": 6,
-            "notionalUsd": 4342183.11
+            "count": 7,
+            "notionalUsd": 1659278.31
           },
           {
             "distPctLo": 26,
             "distPctHi": 27,
-            "count": 6,
-            "notionalUsd": 2391585.3
+            "count": 5,
+            "notionalUsd": 4928086.87
           },
           {
             "distPctLo": 27,
             "distPctHi": 28,
-            "count": 5,
-            "notionalUsd": 4815107.22
+            "count": 4,
+            "notionalUsd": 2693632.84
           },
           {
             "distPctLo": 28,
             "distPctHi": 29,
-            "count": 7,
-            "notionalUsd": 76775681.64
+            "count": 8,
+            "notionalUsd": 75929185.1
           },
           {
             "distPctLo": 29,
             "distPctHi": 30,
             "count": 2,
-            "notionalUsd": 30827848.01
+            "notionalUsd": 30930648.75
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 713,
-            "notionalUsd": 492168421.78
+            "count": 708,
+            "notionalUsd": 492156189.54
           }
         ]
       }
     },
     "ETH": {
       "long": {
-        "count": 549,
-        "notionalUsd": 520491400.33,
+        "count": 551,
+        "notionalUsd": 520721552.1,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 232,
-            "notionalUsd": 304555715.29
+            "count": 234,
+            "notionalUsd": 305134342.96
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
-            "count": 10,
-            "notionalUsd": 13295711.14
+            "count": 8,
+            "notionalUsd": 31338456.09
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 8,
-            "notionalUsd": 35441973.72
+            "count": 10,
+            "notionalUsd": 17166862.12
           },
           {
             "distPctLo": -28,
             "distPctHi": -27,
-            "count": 11,
-            "notionalUsd": 604506.51
+            "count": 12,
+            "notionalUsd": 2576783.01
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 9,
-            "notionalUsd": 2477461.34
+            "count": 7,
+            "notionalUsd": 298306.06
           },
           {
             "distPctLo": -26,
             "distPctHi": -25,
             "count": 11,
-            "notionalUsd": 13017622.34
+            "notionalUsd": 13017806.28
           },
           {
             "distPctLo": -25,
             "distPctHi": -24,
-            "count": 2,
-            "notionalUsd": 116273.07
+            "count": 4,
+            "notionalUsd": 124965.93
           },
           {
             "distPctLo": -24,
             "distPctHi": -23,
-            "count": 6,
-            "notionalUsd": 16411162.79
+            "count": 5,
+            "notionalUsd": 16403113.82
           },
           {
             "distPctLo": -23,
             "distPctHi": -22,
-            "count": 6,
-            "notionalUsd": 43428.55
+            "count": 7,
+            "notionalUsd": 224590.85
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
             "count": 6,
-            "notionalUsd": 373301.67
+            "notionalUsd": 3436750.23
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
             "count": 12,
-            "notionalUsd": 4244253.61
+            "notionalUsd": 1392491.78
           },
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 14,
-            "notionalUsd": 13235897.64
+            "count": 13,
+            "notionalUsd": 12908536.72
           },
           {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 10,
-            "notionalUsd": 3948200.58
+            "count": 9,
+            "notionalUsd": 3882068.58
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 11,
-            "notionalUsd": 16866308.89
+            "count": 13,
+            "notionalUsd": 16934663.42
           },
           {
             "distPctLo": -17,
             "distPctHi": -16,
-            "count": 13,
-            "notionalUsd": 2727831.52
+            "count": 14,
+            "notionalUsd": 11733889.99
           },
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 17,
-            "notionalUsd": 15883394.65
+            "count": 15,
+            "notionalUsd": 6809115.27
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
             "count": 7,
-            "notionalUsd": 1588943.14
+            "notionalUsd": 1613796.06
           },
           {
             "distPctLo": -14,
             "distPctHi": -13,
-            "count": 7,
-            "notionalUsd": 499285.17
+            "count": 8,
+            "notionalUsd": 400921.08
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
             "count": 9,
-            "notionalUsd": 2551885.37
+            "notionalUsd": 2641249.06
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
             "count": 16,
-            "notionalUsd": 13251176.52
+            "notionalUsd": 12973974.96
           },
           {
             "distPctLo": -11,
             "distPctHi": -10,
-            "count": 12,
-            "notionalUsd": 434651.87
+            "count": 11,
+            "notionalUsd": 431011.58
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 15,
-            "notionalUsd": 1124659.77
+            "count": 18,
+            "notionalUsd": 1381773.53
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 16,
-            "notionalUsd": 17769507.63
+            "count": 15,
+            "notionalUsd": 18493371.02
           },
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 9,
-            "notionalUsd": 5212366.61
+            "count": 10,
+            "notionalUsd": 4647178.99
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 13,
-            "notionalUsd": 467876.36
+            "count": 12,
+            "notionalUsd": 518676.44
           },
           {
             "distPctLo": -6,
             "distPctHi": -5,
             "count": 8,
-            "notionalUsd": 197684.79
+            "notionalUsd": 13628131.25
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 19,
-            "notionalUsd": 17412798.51
+            "count": 21,
+            "notionalUsd": 3897837.84
           },
           {
             "distPctLo": -4,
             "distPctHi": -3,
             "count": 19,
-            "notionalUsd": 15335830.83
+            "notionalUsd": 16438892.8
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 18,
-            "notionalUsd": 1388822.57
+            "count": 16,
+            "notionalUsd": 267919.17
           },
           {
             "distPctLo": -2,
             "distPctHi": -1,
-            "count": 3,
-            "notionalUsd": 12867.89
+            "count": 1,
+            "notionalUsd": 4075.22
           }
         ]
       },
       "short": {
         "count": 645,
-        "notionalUsd": 536318610.03,
+        "notionalUsd": 536279763.41,
         "bands": [
           {
             "distPctLo": 0,
             "distPctHi": 1,
-            "count": 3,
-            "notionalUsd": 105268.23
+            "count": 4,
+            "notionalUsd": 105344.53
           },
           {
             "distPctLo": 1,
             "distPctHi": 2,
-            "count": 6,
-            "notionalUsd": 1603642.15
+            "count": 8,
+            "notionalUsd": 1709240.19
           },
           {
             "distPctLo": 2,
             "distPctHi": 3,
-            "count": 7,
-            "notionalUsd": 1191454.64
+            "count": 6,
+            "notionalUsd": 2430525.28
           },
           {
             "distPctLo": 3,
             "distPctHi": 4,
-            "count": 7,
-            "notionalUsd": 1418906.44
+            "count": 6,
+            "notionalUsd": 163237.84
           },
           {
             "distPctLo": 4,
             "distPctHi": 5,
-            "count": 6,
-            "notionalUsd": 5229077.86
+            "count": 7,
+            "notionalUsd": 5380660.89
           },
           {
             "distPctLo": 5,
             "distPctHi": 6,
-            "count": 5,
-            "notionalUsd": 470083.72
+            "count": 3,
+            "notionalUsd": 267144.04
           },
           {
             "distPctLo": 6,
             "distPctHi": 7,
-            "count": 2,
-            "notionalUsd": 868192
+            "count": 3,
+            "notionalUsd": 2806260.27
           },
           {
             "distPctLo": 7,
             "distPctHi": 8,
-            "count": 7,
-            "notionalUsd": 2445992.35
+            "count": 5,
+            "notionalUsd": 505439.29
           },
           {
             "distPctLo": 8,
@@ -6285,26 +6291,26 @@
           {
             "distPctLo": 9,
             "distPctHi": 10,
-            "count": 7,
-            "notionalUsd": 4839743.62
+            "count": 9,
+            "notionalUsd": 4843256.63
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 5,
-            "notionalUsd": 27558748.58
+            "count": 4,
+            "notionalUsd": 27770876.63
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
             "count": 2,
-            "notionalUsd": 1928385.09
+            "notionalUsd": 1912743.93
           },
           {
             "distPctLo": 12,
             "distPctHi": 13,
-            "count": 4,
-            "notionalUsd": 1174953.69
+            "count": 3,
+            "notionalUsd": 974953.79
           },
           {
             "distPctLo": 13,
@@ -6321,14 +6327,14 @@
           {
             "distPctLo": 15,
             "distPctHi": 16,
-            "count": 1,
-            "notionalUsd": 6457004.36
+            "count": 2,
+            "notionalUsd": 6473811.26
           },
           {
             "distPctLo": 16,
             "distPctHi": 17,
-            "count": 2,
-            "notionalUsd": 87032.11
+            "count": 1,
+            "notionalUsd": 70225.21
           },
           {
             "distPctLo": 17,
@@ -6345,44 +6351,50 @@
           {
             "distPctLo": 19,
             "distPctHi": 20,
-            "count": 4,
-            "notionalUsd": 1160526.37
+            "count": 5,
+            "notionalUsd": 1184669.42
           },
           {
             "distPctLo": 20,
             "distPctHi": 21,
-            "count": 3,
-            "notionalUsd": 424603.76
+            "count": 4,
+            "notionalUsd": 1414612.81
           },
           {
             "distPctLo": 21,
             "distPctHi": 22,
-            "count": 3,
-            "notionalUsd": 1124255.72
+            "count": 2,
+            "notionalUsd": 867122.71
           },
           {
             "distPctLo": 22,
             "distPctHi": 23,
             "count": 4,
-            "notionalUsd": 910578.86
+            "notionalUsd": 1067987.74
           },
           {
             "distPctLo": 23,
             "distPctHi": 24,
             "count": 2,
-            "notionalUsd": 8165329.83
+            "notionalUsd": 7320632.03
           },
           {
             "distPctLo": 24,
             "distPctHi": 25,
+            "count": 1,
+            "notionalUsd": 1758000
+          },
+          {
+            "distPctLo": 25,
+            "distPctHi": 26,
             "count": 2,
-            "notionalUsd": 1827730.16
+            "notionalUsd": 245861
           },
           {
             "distPctLo": 26,
             "distPctHi": 27,
-            "count": 3,
-            "notionalUsd": 12609518.08
+            "count": 1,
+            "notionalUsd": 12363657.08
           },
           {
             "distPctLo": 27,
@@ -6394,19 +6406,19 @@
             "distPctLo": 28,
             "distPctHi": 29,
             "count": 3,
-            "notionalUsd": 9297138.13
+            "notionalUsd": 9226908.29
           },
           {
             "distPctLo": 29,
             "distPctHi": 30,
             "count": 4,
-            "notionalUsd": 13227474.44
+            "notionalUsd": 13297704.27
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 534,
-            "notionalUsd": 407877813.14
+            "count": 535,
+            "notionalUsd": 407803731.57
           }
         ]
       }
@@ -6414,375 +6426,375 @@
     "HYPE": {
       "long": {
         "count": 810,
-        "notionalUsd": 433905045.31,
+        "notionalUsd": 434038653.55,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 422,
-            "notionalUsd": 225453844
+            "count": 426,
+            "notionalUsd": 246966223.49
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
-            "count": 17,
-            "notionalUsd": 22390996.8
+            "count": 14,
+            "notionalUsd": 1212462.35
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 10,
-            "notionalUsd": 20090285.46
+            "count": 11,
+            "notionalUsd": 20188620.22
           },
           {
             "distPctLo": -28,
             "distPctHi": -27,
-            "count": 11,
-            "notionalUsd": 2083482.31
+            "count": 12,
+            "notionalUsd": 2108283.31
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 21,
-            "notionalUsd": 3537987.4
+            "count": 23,
+            "notionalUsd": 3625620.06
           },
           {
             "distPctLo": -26,
             "distPctHi": -25,
             "count": 13,
-            "notionalUsd": 565967.07
+            "notionalUsd": 1317247.52
           },
           {
             "distPctLo": -25,
             "distPctHi": -24,
-            "count": 14,
-            "notionalUsd": 1741175.24
+            "count": 13,
+            "notionalUsd": 611421.52
           },
           {
             "distPctLo": -24,
             "distPctHi": -23,
-            "count": 13,
-            "notionalUsd": 730550.04
+            "count": 12,
+            "notionalUsd": 1983411.2
           },
           {
             "distPctLo": -23,
             "distPctHi": -22,
-            "count": 14,
-            "notionalUsd": 2123168.27
+            "count": 13,
+            "notionalUsd": 860055.78
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
-            "count": 11,
-            "notionalUsd": 533180.55
+            "count": 14,
+            "notionalUsd": 1041987.75
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
-            "count": 9,
-            "notionalUsd": 4066124.66
+            "count": 5,
+            "notionalUsd": 3533844.34
           },
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 11,
-            "notionalUsd": 956470.56
+            "count": 14,
+            "notionalUsd": 990007.47
           },
           {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 13,
-            "notionalUsd": 3349749.83
+            "count": 14,
+            "notionalUsd": 3356822.83
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 9,
-            "notionalUsd": 2020821.07
+            "count": 11,
+            "notionalUsd": 2497664.83
           },
           {
             "distPctLo": -17,
             "distPctHi": -16,
-            "count": 8,
-            "notionalUsd": 924175.95
+            "count": 14,
+            "notionalUsd": 14730192.24
           },
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 25,
-            "notionalUsd": 16683706.5
+            "count": 21,
+            "notionalUsd": 2597520.45
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
-            "count": 15,
-            "notionalUsd": 6768619.84
+            "count": 12,
+            "notionalUsd": 6956208.94
           },
           {
             "distPctLo": -14,
             "distPctHi": -13,
             "count": 14,
-            "notionalUsd": 18110929.32
+            "notionalUsd": 19261996.1
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
-            "count": 17,
-            "notionalUsd": 3823766.57
+            "count": 19,
+            "notionalUsd": 2356485.13
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
-            "count": 16,
-            "notionalUsd": 1819812.01
+            "count": 8,
+            "notionalUsd": 1578855.94
           },
           {
             "distPctLo": -11,
             "distPctHi": -10,
             "count": 6,
-            "notionalUsd": 1629514.91
+            "notionalUsd": 1625453.84
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
             "count": 12,
-            "notionalUsd": 19337389.16
+            "notionalUsd": 19334233.88
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 14,
-            "notionalUsd": 6670170.09
+            "count": 20,
+            "notionalUsd": 7105671.17
           },
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 15,
-            "notionalUsd": 55400221.25
+            "count": 13,
+            "notionalUsd": 55169111.1
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 10,
-            "notionalUsd": 103851.68
+            "count": 15,
+            "notionalUsd": 6318987.56
           },
           {
             "distPctLo": -6,
             "distPctHi": -5,
-            "count": 22,
-            "notionalUsd": 6880893.48
+            "count": 24,
+            "notionalUsd": 5033148.46
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 20,
-            "notionalUsd": 4621076.68
+            "count": 14,
+            "notionalUsd": 229476.15
           },
           {
             "distPctLo": -4,
             "distPctHi": -3,
-            "count": 10,
-            "notionalUsd": 548567.03
+            "count": 8,
+            "notionalUsd": 660194.84
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
             "count": 9,
-            "notionalUsd": 674474.3
+            "notionalUsd": 545788.53
           },
           {
             "distPctLo": -2,
             "distPctHi": -1,
-            "count": 8,
-            "notionalUsd": 250200.65
-          },
-          {
-            "distPctLo": -1,
-            "distPctHi": 0,
-            "count": 1,
-            "notionalUsd": 13872.63
+            "count": 6,
+            "notionalUsd": 241656.55
           }
         ]
       },
       "short": {
-        "count": 890,
-        "notionalUsd": 429507507.33,
+        "count": 892,
+        "notionalUsd": 429212002.83,
         "bands": [
+          {
+            "distPctLo": 3,
+            "distPctHi": 4,
+            "count": 1,
+            "notionalUsd": 825.11
+          },
           {
             "distPctLo": 4,
             "distPctHi": 5,
             "count": 4,
-            "notionalUsd": 93486.57
+            "notionalUsd": 413316.46
           },
           {
             "distPctLo": 5,
             "distPctHi": 6,
             "count": 2,
-            "notionalUsd": 320845.07
+            "notionalUsd": 3799.58
           },
           {
             "distPctLo": 6,
             "distPctHi": 7,
-            "count": 2,
-            "notionalUsd": 470570.52
+            "count": 1,
+            "notionalUsd": 466961.01
           },
           {
             "distPctLo": 7,
             "distPctHi": 8,
-            "count": 2,
-            "notionalUsd": 15247.88
+            "count": 3,
+            "notionalUsd": 216483.74
           },
           {
             "distPctLo": 8,
             "distPctHi": 9,
-            "count": 2,
-            "notionalUsd": 210348.96
+            "count": 3,
+            "notionalUsd": 11751.4
           },
           {
             "distPctLo": 9,
             "distPctHi": 10,
-            "count": 6,
-            "notionalUsd": 439622.73
+            "count": 4,
+            "notionalUsd": 436984.43
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 1,
-            "notionalUsd": 38721.19
+            "count": 3,
+            "notionalUsd": 4062909.62
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
-            "count": 3,
-            "notionalUsd": 4027459.47
+            "count": 1,
+            "notionalUsd": 3271.04
           },
           {
             "distPctLo": 12,
             "distPctHi": 13,
             "count": 3,
-            "notionalUsd": 368304.94
+            "notionalUsd": 16226418.05
           },
           {
             "distPctLo": 13,
             "distPctHi": 14,
-            "count": 3,
-            "notionalUsd": 16231310.72
+            "count": 6,
+            "notionalUsd": 565643.66
           },
           {
             "distPctLo": 14,
             "distPctHi": 15,
-            "count": 5,
-            "notionalUsd": 528389
+            "count": 3,
+            "notionalUsd": 432549.02
           },
           {
             "distPctLo": 15,
             "distPctHi": 16,
             "count": 4,
-            "notionalUsd": 230823.27
+            "notionalUsd": 136155.54
           },
           {
             "distPctLo": 16,
             "distPctHi": 17,
             "count": 5,
-            "notionalUsd": 397724
+            "notionalUsd": 1181090.97
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 3,
-            "notionalUsd": 1447376.55
+            "count": 6,
+            "notionalUsd": 1934341.27
           },
           {
             "distPctLo": 18,
             "distPctHi": 19,
-            "count": 7,
-            "notionalUsd": 1382478.61
+            "count": 9,
+            "notionalUsd": 969392.36
           },
           {
             "distPctLo": 19,
             "distPctHi": 20,
-            "count": 6,
-            "notionalUsd": 1559552.39
+            "count": 5,
+            "notionalUsd": 2977381.9
           },
           {
             "distPctLo": 20,
             "distPctHi": 21,
-            "count": 2,
-            "notionalUsd": 2251147.05
+            "count": 1,
+            "notionalUsd": 5050.05
           },
           {
             "distPctLo": 21,
             "distPctHi": 22,
-            "count": 1,
-            "notionalUsd": 99799.06
+            "count": 3,
+            "notionalUsd": 390002.09
           },
           {
             "distPctLo": 22,
             "distPctHi": 23,
-            "count": 5,
-            "notionalUsd": 556421.46
+            "count": 6,
+            "notionalUsd": 19945953.55
           },
           {
             "distPctLo": 23,
             "distPctHi": 24,
-            "count": 3,
-            "notionalUsd": 19679735.12
+            "count": 1,
+            "notionalUsd": 538.36
           },
           {
             "distPctLo": 24,
             "distPctHi": 25,
             "count": 5,
-            "notionalUsd": 682188.17
+            "notionalUsd": 2183901.7
           },
           {
             "distPctLo": 25,
             "distPctHi": 26,
-            "count": 4,
-            "notionalUsd": 1551398.44
+            "count": 2,
+            "notionalUsd": 30816.29
           },
           {
             "distPctLo": 26,
             "distPctHi": 27,
-            "count": 3,
-            "notionalUsd": 3932.64
-          },
-          {
-            "distPctLo": 27,
-            "distPctHi": 28,
             "count": 2,
             "notionalUsd": 93405.76
           },
           {
+            "distPctLo": 27,
+            "distPctHi": 28,
+            "count": 3,
+            "notionalUsd": 1816401.1
+          },
+          {
             "distPctLo": 28,
             "distPctHi": 29,
-            "count": 4,
-            "notionalUsd": 2731277.53
+            "count": 2,
+            "notionalUsd": 954875.46
           },
           {
             "distPctLo": 29,
             "distPctHi": 30,
-            "count": 3,
-            "notionalUsd": 163514.98
+            "count": 2,
+            "notionalUsd": 123515.95
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 800,
-            "notionalUsd": 373932425.25
+            "count": 802,
+            "notionalUsd": 373628267.37
           }
         ]
       }
     },
     "SOL": {
       "long": {
-        "count": 241,
-        "notionalUsd": 113491013.62,
+        "count": 240,
+        "notionalUsd": 113487444.31,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
             "count": 105,
-            "notionalUsd": 82324006.34
+            "notionalUsd": 82323439.56
           },
           {
             "distPctLo": -30,
@@ -6799,14 +6811,14 @@
           {
             "distPctLo": -28,
             "distPctHi": -27,
-            "count": 3,
-            "notionalUsd": 88262.69
+            "count": 4,
+            "notionalUsd": 694262.69
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 3,
-            "notionalUsd": 1538578.15
+            "count": 2,
+            "notionalUsd": 932578.15
           },
           {
             "distPctLo": -24,
@@ -6823,32 +6835,32 @@
           {
             "distPctLo": -22,
             "distPctHi": -21,
-            "count": 8,
-            "notionalUsd": 408824.59
+            "count": 10,
+            "notionalUsd": 500231.31
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
-            "count": 7,
-            "notionalUsd": 801358.64
+            "count": 4,
+            "notionalUsd": 545813.09
           },
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 3,
-            "notionalUsd": 20786.86
+            "count": 4,
+            "notionalUsd": 396096.67
           },
           {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 3,
-            "notionalUsd": 1885774.52
+            "count": 4,
+            "notionalUsd": 1821331.33
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 10,
-            "notionalUsd": 10010448.77
+            "count": 9,
+            "notionalUsd": 9863720.98
           },
           {
             "distPctLo": -17,
@@ -6859,62 +6871,62 @@
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 2,
-            "notionalUsd": 39727.73
+            "count": 3,
+            "notionalUsd": 103543.04
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
             "count": 5,
-            "notionalUsd": 139893.36
+            "notionalUsd": 73841.94
           },
           {
             "distPctLo": -14,
             "distPctHi": -13,
             "count": 4,
-            "notionalUsd": 103296.37
+            "notionalUsd": 145569.81
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
-            "count": 7,
-            "notionalUsd": 3387554.96
+            "count": 6,
+            "notionalUsd": 3347517.63
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
-            "count": 3,
-            "notionalUsd": 297836.38
+            "count": 4,
+            "notionalUsd": 327476.97
           },
           {
             "distPctLo": -11,
             "distPctHi": -10,
-            "count": 8,
-            "notionalUsd": 931232.95
+            "count": 7,
+            "notionalUsd": 901592.36
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 9,
-            "notionalUsd": 459295.19
+            "count": 10,
+            "notionalUsd": 463113.25
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 5,
-            "notionalUsd": 160833.33
+            "count": 6,
+            "notionalUsd": 161146.36
           },
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 6,
-            "notionalUsd": 72982.12
+            "count": 4,
+            "notionalUsd": 65978.83
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 3,
-            "notionalUsd": 72758.14
+            "count": 2,
+            "notionalUsd": 72627.81
           },
           {
             "distPctLo": -5,
@@ -6925,38 +6937,38 @@
           {
             "distPctLo": -4,
             "distPctHi": -3,
-            "count": 9,
-            "notionalUsd": 216430.63
+            "count": 10,
+            "notionalUsd": 218392.8
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 10,
-            "notionalUsd": 1166710.26
+            "count": 11,
+            "notionalUsd": 1178308.77
           },
           {
             "distPctLo": -2,
             "distPctHi": -1,
-            "count": 4,
-            "notionalUsd": 187636.65
+            "count": 2,
+            "notionalUsd": 174075.97
           }
         ]
       },
       "short": {
-        "count": 393,
-        "notionalUsd": 139265663.81,
+        "count": 392,
+        "notionalUsd": 139346535.14,
         "bands": [
           {
             "distPctLo": 1,
             "distPctHi": 2,
-            "count": 3,
-            "notionalUsd": 19447.53
+            "count": 5,
+            "notionalUsd": 469738.32
           },
           {
             "distPctLo": 2,
             "distPctHi": 3,
-            "count": 6,
-            "notionalUsd": 605563.62
+            "count": 3,
+            "notionalUsd": 146080.48
           },
           {
             "distPctLo": 3,
@@ -6973,14 +6985,14 @@
           {
             "distPctLo": 5,
             "distPctHi": 6,
-            "count": 4,
-            "notionalUsd": 1188288.39
+            "count": 6,
+            "notionalUsd": 1193525.14
           },
           {
             "distPctLo": 6,
             "distPctHi": 7,
-            "count": 4,
-            "notionalUsd": 490229.48
+            "count": 2,
+            "notionalUsd": 484992.73
           },
           {
             "distPctLo": 7,
@@ -6992,71 +7004,65 @@
             "distPctLo": 8,
             "distPctHi": 9,
             "count": 2,
-            "notionalUsd": 3458.05
+            "notionalUsd": 1698.93
           },
           {
             "distPctLo": 9,
             "distPctHi": 10,
             "count": 1,
-            "notionalUsd": 362.48
+            "notionalUsd": 940.34
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 3,
-            "notionalUsd": 312536.9
-          },
-          {
-            "distPctLo": 11,
-            "distPctHi": 12,
-            "count": 2,
-            "notionalUsd": 36648.46
+            "count": 5,
+            "notionalUsd": 355378.43
           },
           {
             "distPctLo": 12,
             "distPctHi": 13,
-            "count": 3,
-            "notionalUsd": 336286.49
+            "count": 4,
+            "notionalUsd": 641034.4
           },
           {
             "distPctLo": 13,
             "distPctHi": 14,
             "count": 3,
-            "notionalUsd": 742925.48
+            "notionalUsd": 567746.64
           },
           {
             "distPctLo": 14,
             "distPctHi": 15,
             "count": 4,
-            "notionalUsd": 1183365.79
+            "notionalUsd": 5476483.04
           },
           {
             "distPctLo": 15,
             "distPctHi": 16,
             "count": 3,
-            "notionalUsd": 4353911.21
+            "notionalUsd": 202776.98
           },
           {
             "distPctLo": 16,
             "distPctHi": 17,
-            "count": 2,
-            "notionalUsd": 365164.81
+            "count": 1,
+            "notionalUsd": 215190
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 3,
-            "notionalUsd": 806321.98
+            "count": 4,
+            "notionalUsd": 2141356.47
           },
           {
             "distPctLo": 18,
             "distPctHi": 19,
-            "count": 2,
-            "notionalUsd": 2125218.39
+            "count": 1,
+            "notionalUsd": 790183.9
           },
           {
-            "distPctLo": 20,
-            "distPctHi": 21,
+            "distPctLo": 19,
+            "distPctHi": 20,
             "count": 1,
             "notionalUsd": 400056.81
           },
@@ -7075,26 +7081,20 @@
           {
             "distPctLo": 23,
             "distPctHi": 24,
-            "count": 2,
-            "notionalUsd": 57476.54
+            "count": 3,
+            "notionalUsd": 82476.85
           },
           {
             "distPctLo": 24,
             "distPctHi": 25,
-            "count": 2,
-            "notionalUsd": 876162.7
+            "count": 1,
+            "notionalUsd": 851162.39
           },
           {
             "distPctLo": 25,
             "distPctHi": 26,
-            "count": 1,
-            "notionalUsd": 441349.48
-          },
-          {
-            "distPctLo": 26,
-            "distPctHi": 27,
-            "count": 1,
-            "notionalUsd": 1188374.66
+            "count": 2,
+            "notionalUsd": 1629724.14
           },
           {
             "distPctLo": 27,
@@ -7105,402 +7105,384 @@
           {
             "distPctLo": 28,
             "distPctHi": 29,
-            "count": 1,
-            "notionalUsd": 3627.45
+            "count": 2,
+            "notionalUsd": 4089799.42
           },
           {
             "distPctLo": 29,
             "distPctHi": 30,
-            "count": 2,
-            "notionalUsd": 5041220.98
+            "count": 1,
+            "notionalUsd": 955049.01
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
             "count": 328,
-            "notionalUsd": 117517530.58
+            "notionalUsd": 117481005.17
           }
         ]
       }
     },
     "ZEC": {
       "long": {
-        "count": 306,
-        "notionalUsd": 105298820.03,
+        "count": 307,
+        "notionalUsd": 105516763.23,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 148,
-            "notionalUsd": 63005001.42
-          },
-          {
-            "distPctLo": -30,
-            "distPctHi": -29,
-            "count": 3,
-            "notionalUsd": 36577.93
+            "count": 150,
+            "notionalUsd": 62811385.73
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 6,
-            "notionalUsd": 359385.75
+            "count": 9,
+            "notionalUsd": 630305.36
           },
           {
             "distPctLo": -28,
             "distPctHi": -27,
-            "count": 5,
-            "notionalUsd": 749514.56
+            "count": 4,
+            "notionalUsd": 728365.71
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 3,
-            "notionalUsd": 247306.11
+            "count": 4,
+            "notionalUsd": 916735.12
           },
           {
             "distPctLo": -26,
             "distPctHi": -25,
             "count": 4,
-            "notionalUsd": 799534.2
+            "notionalUsd": 114857.79
           },
           {
             "distPctLo": -25,
             "distPctHi": -24,
-            "count": 2,
-            "notionalUsd": 31564.51
+            "count": 5,
+            "notionalUsd": 276142.04
           },
           {
             "distPctLo": -24,
             "distPctHi": -23,
-            "count": 8,
-            "notionalUsd": 299179.7
+            "count": 5,
+            "notionalUsd": 58025.96
           },
           {
             "distPctLo": -23,
             "distPctHi": -22,
             "count": 1,
-            "notionalUsd": 7176.69
+            "notionalUsd": 1000090.54
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
-            "count": 1,
-            "notionalUsd": 1000090.54
+            "count": 3,
+            "notionalUsd": 112305.47
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
-            "count": 6,
-            "notionalUsd": 158913.07
+            "count": 8,
+            "notionalUsd": 264956.81
           },
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 6,
-            "notionalUsd": 402647.4
+            "count": 2,
+            "notionalUsd": 131226.08
           },
           {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 5,
-            "notionalUsd": 504259.35
+            "count": 11,
+            "notionalUsd": 3478253.63
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 12,
-            "notionalUsd": 3312664.72
+            "count": 8,
+            "notionalUsd": 547486.1
           },
           {
             "distPctLo": -17,
             "distPctHi": -16,
-            "count": 7,
-            "notionalUsd": 265149.33
+            "count": 6,
+            "notionalUsd": 766514.43
           },
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 8,
-            "notionalUsd": 5111719.82
+            "count": 9,
+            "notionalUsd": 4691835.55
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
             "count": 7,
-            "notionalUsd": 274109.13
+            "notionalUsd": 117794.8
           },
           {
             "distPctLo": -14,
             "distPctHi": -13,
-            "count": 5,
-            "notionalUsd": 1265994.78
+            "count": 3,
+            "notionalUsd": 1188754.6
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
-            "count": 3,
-            "notionalUsd": 4704.3
+            "count": 2,
+            "notionalUsd": 95552.56
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
             "count": 2,
-            "notionalUsd": 96202.75
+            "notionalUsd": 10086.43
           },
           {
             "distPctLo": -11,
             "distPctHi": -10,
             "count": 4,
-            "notionalUsd": 204304.14
+            "notionalUsd": 199078.34
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 4,
-            "notionalUsd": 2872136.41
+            "count": 5,
+            "notionalUsd": 3349954.72
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 7,
-            "notionalUsd": 527009.55
+            "count": 8,
+            "notionalUsd": 78108.85
           },
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 4,
-            "notionalUsd": 18289577.33
+            "count": 5,
+            "notionalUsd": 18567423.38
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 12,
-            "notionalUsd": 809703.38
+            "count": 14,
+            "notionalUsd": 3412458.92
           },
           {
             "distPctLo": -6,
             "distPctHi": -5,
             "count": 12,
-            "notionalUsd": 3762748.98
+            "notionalUsd": 1106365.93
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 8,
-            "notionalUsd": 52803.2
+            "count": 6,
+            "notionalUsd": 176130.02
           },
           {
             "distPctLo": -4,
             "distPctHi": -3,
-            "count": 7,
-            "notionalUsd": 172079.01
+            "count": 6,
+            "notionalUsd": 595344.24
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 3,
-            "notionalUsd": 595576.92
-          },
-          {
-            "distPctLo": -2,
-            "distPctHi": -1,
-            "count": 3,
-            "notionalUsd": 81185.04
+            "count": 4,
+            "notionalUsd": 91224.12
           }
         ]
       },
       "short": {
         "count": 441,
-        "notionalUsd": 118555858.74,
+        "notionalUsd": 118673805.87,
         "bands": [
+          {
+            "distPctLo": 3,
+            "distPctHi": 4,
+            "count": 5,
+            "notionalUsd": 1677241.78
+          },
           {
             "distPctLo": 4,
             "distPctHi": 5,
-            "count": 5,
-            "notionalUsd": 1677241.78
+            "count": 3,
+            "notionalUsd": 518904.1
           },
           {
             "distPctLo": 5,
             "distPctHi": 6,
             "count": 3,
-            "notionalUsd": 519556.14
+            "notionalUsd": 320427.19
           },
           {
             "distPctLo": 6,
             "distPctHi": 7,
             "count": 3,
-            "notionalUsd": 317070.4
+            "notionalUsd": 128921.34
           },
           {
             "distPctLo": 7,
             "distPctHi": 8,
-            "count": 3,
-            "notionalUsd": 157996.97
-          },
-          {
-            "distPctLo": 8,
-            "distPctHi": 9,
-            "count": 1,
-            "notionalUsd": 205084.33
+            "count": 2,
+            "notionalUsd": 234334.71
           },
           {
             "distPctLo": 9,
             "distPctHi": 10,
             "count": 2,
-            "notionalUsd": 14060.87
+            "notionalUsd": 18263.3
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
             "count": 1,
-            "notionalUsd": 6137.65
+            "notionalUsd": 15762.94
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
             "count": 1,
-            "notionalUsd": 15762.94
+            "notionalUsd": 6185.81
           },
           {
             "distPctLo": 12,
             "distPctHi": 13,
             "count": 3,
-            "notionalUsd": 127390.58
+            "notionalUsd": 177963.57
           },
           {
             "distPctLo": 13,
             "distPctHi": 14,
-            "count": 2,
-            "notionalUsd": 78279.82
+            "count": 5,
+            "notionalUsd": 524831.33
           },
           {
             "distPctLo": 14,
             "distPctHi": 15,
-            "count": 5,
-            "notionalUsd": 645733.05
+            "count": 3,
+            "notionalUsd": 190834.31
           },
           {
             "distPctLo": 15,
             "distPctHi": 16,
-            "count": 3,
-            "notionalUsd": 51967.35
+            "count": 4,
+            "notionalUsd": 22936.01
           },
           {
             "distPctLo": 16,
             "distPctHi": 17,
             "count": 3,
-            "notionalUsd": 4407.63
+            "notionalUsd": 329299.45
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 2,
-            "notionalUsd": 328703.2
+            "count": 1,
+            "notionalUsd": 18732.28
           },
           {
             "distPctLo": 18,
             "distPctHi": 19,
             "count": 2,
-            "notionalUsd": 168572.6
+            "notionalUsd": 168406.5
           },
           {
             "distPctLo": 19,
             "distPctHi": 20,
-            "count": 1,
-            "notionalUsd": 299868.28
+            "count": 3,
+            "notionalUsd": 1531274.28
           },
           {
             "distPctLo": 20,
             "distPctHi": 21,
-            "count": 2,
-            "notionalUsd": 1231406
+            "count": 3,
+            "notionalUsd": 6793.49
           },
           {
             "distPctLo": 21,
             "distPctHi": 22,
-            "count": 4,
-            "notionalUsd": 545438.88
+            "count": 2,
+            "notionalUsd": 587611.54
           },
           {
-            "distPctLo": 22,
-            "distPctHi": 23,
+            "distPctLo": 23,
+            "distPctHi": 24,
             "count": 1,
-            "notionalUsd": 48966.16
+            "notionalUsd": 53922
           },
           {
             "distPctLo": 24,
             "distPctHi": 25,
-            "count": 2,
-            "notionalUsd": 69368.08
-          },
-          {
-            "distPctLo": 25,
-            "distPctHi": 26,
             "count": 1,
             "notionalUsd": 4857244.94
+          },
+          {
+            "distPctLo": 26,
+            "distPctHi": 27,
+            "count": 2,
+            "notionalUsd": 10674.67
           },
           {
             "distPctLo": 27,
             "distPctHi": 28,
             "count": 3,
-            "notionalUsd": 70518.07
+            "notionalUsd": 604899.37
           },
           {
             "distPctLo": 28,
             "distPctHi": 29,
-            "count": 2,
-            "notionalUsd": 545055.97
-          },
-          {
-            "distPctLo": 29,
-            "distPctHi": 30,
             "count": 4,
             "notionalUsd": 860894.48
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 382,
-            "notionalUsd": 105709132.58
+            "count": 381,
+            "notionalUsd": 105807446.48
           }
         ]
       }
     },
     "NEAR": {
       "long": {
-        "count": 122,
-        "notionalUsd": 41603563.7,
+        "count": 123,
+        "notionalUsd": 41683597.8,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 67,
-            "notionalUsd": 22462036.08
+            "count": 69,
+            "notionalUsd": 22573259.45
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
             "count": 1,
-            "notionalUsd": 31189.26
+            "notionalUsd": 15605.44
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 3,
-            "notionalUsd": 178116.79
+            "count": 2,
+            "notionalUsd": 162511.35
           },
           {
             "distPctLo": -28,
             "distPctHi": -27,
-            "count": 2,
-            "notionalUsd": 929935.51
+            "count": 1,
+            "notionalUsd": 20905.51
           },
           {
             "distPctLo": -27,
             "distPctHi": -26,
-            "count": 2,
-            "notionalUsd": 381130.16
+            "count": 3,
+            "notionalUsd": 1290160.16
           },
           {
             "distPctLo": -26,
@@ -7515,16 +7497,22 @@
             "notionalUsd": 33497.07
           },
           {
+            "distPctLo": -24,
+            "distPctHi": -23,
+            "count": 1,
+            "notionalUsd": 1331.84
+          },
+          {
             "distPctLo": -23,
             "distPctHi": -22,
             "count": 5,
-            "notionalUsd": 99947.21
+            "notionalUsd": 104023.73
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
-            "count": 2,
-            "notionalUsd": 30077.35
+            "count": 1,
+            "notionalUsd": 24669
           },
           {
             "distPctLo": -21,
@@ -7559,14 +7547,14 @@
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 1,
-            "notionalUsd": 757.18
+            "count": 2,
+            "notionalUsd": 5679.59
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
-            "count": 2,
-            "notionalUsd": 6687.08
+            "count": 1,
+            "notionalUsd": 1764.67
           },
           {
             "distPctLo": -13,
@@ -7589,14 +7577,14 @@
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 1,
-            "notionalUsd": 1011.89
+            "count": 3,
+            "notionalUsd": 38515.89
           },
           {
             "distPctLo": -9,
             "distPctHi": -8,
-            "count": 4,
-            "notionalUsd": 15994908.32
+            "count": 2,
+            "notionalUsd": 15957404.32
           },
           {
             "distPctLo": -8,
@@ -7613,20 +7601,26 @@
           {
             "distPctLo": -6,
             "distPctHi": -5,
-            "count": 3,
-            "notionalUsd": 10780.19
+            "count": 4,
+            "notionalUsd": 39190.89
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 2,
-            "notionalUsd": 176460.77
+            "count": 1,
+            "notionalUsd": 148050.07
+          },
+          {
+            "distPctLo": -4,
+            "distPctHi": -3,
+            "count": 1,
+            "notionalUsd": 8525.32
           },
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 2,
-            "notionalUsd": 8539.34
+            "count": 1,
+            "notionalUsd": 14.02
           },
           {
             "distPctLo": -2,
@@ -7637,12 +7631,12 @@
         ]
       },
       "short": {
-        "count": 248,
-        "notionalUsd": 37625774.43,
+        "count": 246,
+        "notionalUsd": 37633469.15,
         "bands": [
           {
-            "distPctLo": 4,
-            "distPctHi": 5,
+            "distPctLo": 3,
+            "distPctHi": 4,
             "count": 1,
             "notionalUsd": 19.51
           },
@@ -7653,16 +7647,28 @@
             "notionalUsd": 4999.76
           },
           {
+            "distPctLo": 7,
+            "distPctHi": 8,
+            "count": 1,
+            "notionalUsd": 9999.86
+          },
+          {
             "distPctLo": 8,
             "distPctHi": 9,
-            "count": 2,
-            "notionalUsd": 27395.73
+            "count": 1,
+            "notionalUsd": 17395.87
+          },
+          {
+            "distPctLo": 9,
+            "distPctHi": 10,
+            "count": 1,
+            "notionalUsd": 600.05
           },
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 3,
-            "notionalUsd": 333555.37
+            "count": 2,
+            "notionalUsd": 332955.31
           },
           {
             "distPctLo": 11,
@@ -7677,10 +7683,16 @@
             "notionalUsd": 20254.04
           },
           {
+            "distPctLo": 13,
+            "distPctHi": 14,
+            "count": 1,
+            "notionalUsd": 4412.9
+          },
+          {
             "distPctLo": 14,
             "distPctHi": 15,
-            "count": 2,
-            "notionalUsd": 5412.8
+            "count": 1,
+            "notionalUsd": 999.9
           },
           {
             "distPctLo": 16,
@@ -7701,8 +7713,8 @@
             "notionalUsd": 70001.97
           },
           {
-            "distPctLo": 22,
-            "distPctHi": 23,
+            "distPctLo": 21,
+            "distPctHi": 22,
             "count": 1,
             "notionalUsd": 525883.68
           },
@@ -7715,18 +7727,12 @@
           {
             "distPctLo": 25,
             "distPctHi": 26,
-            "count": 1,
-            "notionalUsd": 10007.53
+            "count": 3,
+            "notionalUsd": 63768.94
           },
           {
-            "distPctLo": 26,
-            "distPctHi": 27,
-            "count": 2,
-            "notionalUsd": 53761.41
-          },
-          {
-            "distPctLo": 28,
-            "distPctHi": 29,
+            "distPctLo": 27,
+            "distPctHi": 28,
             "count": 1,
             "notionalUsd": 91145.5
           },
@@ -7739,16 +7745,16 @@
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 226,
-            "notionalUsd": 35539247.45
+            "count": 224,
+            "notionalUsd": 35546942.16
           }
         ]
       }
     },
     "LIT": {
       "long": {
-        "count": 67,
-        "notionalUsd": 8417506.05,
+        "count": 66,
+        "notionalUsd": 8413873.94,
         "bands": [
           {
             "distPctLo": null,
@@ -7765,38 +7771,32 @@
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 1,
-            "notionalUsd": 9890.64
+            "count": 2,
+            "notionalUsd": 10279.49
           },
           {
-            "distPctLo": -28,
-            "distPctHi": -27,
-            "count": 1,
-            "notionalUsd": 388.85
-          },
-          {
-            "distPctLo": -26,
-            "distPctHi": -25,
+            "distPctLo": -27,
+            "distPctHi": -26,
             "count": 1,
             "notionalUsd": 621584.68
           },
           {
             "distPctLo": -23,
             "distPctHi": -22,
-            "count": 4,
-            "notionalUsd": 947430.49
+            "count": 5,
+            "notionalUsd": 947496.01
           },
           {
             "distPctLo": -22,
             "distPctHi": -21,
             "count": 1,
-            "notionalUsd": 65.52
+            "notionalUsd": 1998.8
           },
           {
             "distPctLo": -21,
             "distPctHi": -20,
-            "count": 3,
-            "notionalUsd": 28700.47
+            "count": 2,
+            "notionalUsd": 26701.66
           },
           {
             "distPctLo": -20,
@@ -7825,8 +7825,8 @@
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 2,
-            "notionalUsd": 8632.62
+            "count": 1,
+            "notionalUsd": 5000.5
           },
           {
             "distPctLo": -9,
@@ -7837,26 +7837,20 @@
           {
             "distPctLo": -8,
             "distPctHi": -7,
-            "count": 1,
-            "notionalUsd": 12394.42
+            "count": 2,
+            "notionalUsd": 20506.91
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 2,
-            "notionalUsd": 9868.94
+            "count": 3,
+            "notionalUsd": 60157.74
           },
           {
             "distPctLo": -6,
             "distPctHi": -5,
-            "count": 3,
-            "notionalUsd": 59422.69
-          },
-          {
-            "distPctLo": -5,
-            "distPctHi": -4,
-            "count": 3,
-            "notionalUsd": 224533.24
+            "count": 4,
+            "notionalUsd": 225554.63
           },
           {
             "distPctLo": -4,
@@ -7867,30 +7861,24 @@
         ]
       },
       "short": {
-        "count": 155,
-        "notionalUsd": 38741015.85,
+        "count": 156,
+        "notionalUsd": 38713635.33,
         "bands": [
           {
-            "distPctLo": 12,
-            "distPctHi": 13,
+            "distPctLo": 11,
+            "distPctHi": 12,
             "count": 1,
             "notionalUsd": 1221.73
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 1,
-            "notionalUsd": 10207.43
+            "count": 2,
+            "notionalUsd": 20150.18
           },
           {
             "distPctLo": 18,
             "distPctHi": 19,
-            "count": 1,
-            "notionalUsd": 9942.74
-          },
-          {
-            "distPctLo": 19,
-            "distPctHi": 20,
             "count": 1,
             "notionalUsd": 140.17
           },
@@ -7915,28 +7903,28 @@
           {
             "distPctLo": 27,
             "distPctHi": 28,
-            "count": 1,
-            "notionalUsd": 323.43
+            "count": 2,
+            "notionalUsd": 1528.37
           },
           {
-            "distPctLo": 28,
-            "distPctHi": 29,
+            "distPctLo": 29,
+            "distPctHi": 30,
             "count": 1,
-            "notionalUsd": 1204.93
+            "notionalUsd": 4681.48
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
             "count": 146,
-            "notionalUsd": 38427873.46
+            "notionalUsd": 38395811.46
           }
         ]
       }
     },
     "XRP": {
       "long": {
-        "count": 96,
-        "notionalUsd": 7491735.42,
+        "count": 95,
+        "notionalUsd": 7447715.11,
         "bands": [
           {
             "distPctLo": null,
@@ -7951,8 +7939,8 @@
             "notionalUsd": 110964.39
           },
           {
-            "distPctLo": -27,
-            "distPctHi": -26,
+            "distPctLo": -28,
+            "distPctHi": -27,
             "count": 1,
             "notionalUsd": 3894.33
           },
@@ -7989,26 +7977,20 @@
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 3,
-            "notionalUsd": 88220.61
-          },
-          {
-            "distPctLo": -17,
-            "distPctHi": -16,
-            "count": 1,
-            "notionalUsd": 2487.2
+            "count": 4,
+            "notionalUsd": 90707.81
           },
           {
             "distPctLo": -16,
             "distPctHi": -15,
-            "count": 2,
-            "notionalUsd": 128468.36
+            "count": 3,
+            "notionalUsd": 137692.19
           },
           {
             "distPctLo": -15,
             "distPctHi": -14,
-            "count": 3,
-            "notionalUsd": 18901.8
+            "count": 2,
+            "notionalUsd": 9677.97
           },
           {
             "distPctLo": -12,
@@ -8019,14 +8001,14 @@
           {
             "distPctLo": -11,
             "distPctHi": -10,
-            "count": 4,
-            "notionalUsd": 599553.59
+            "count": 5,
+            "notionalUsd": 682368.55
           },
           {
             "distPctLo": -10,
             "distPctHi": -9,
-            "count": 4,
-            "notionalUsd": 138596.45
+            "count": 3,
+            "notionalUsd": 55781.5
           },
           {
             "distPctLo": -9,
@@ -8067,8 +8049,8 @@
           {
             "distPctLo": -3,
             "distPctHi": -2,
-            "count": 7,
-            "notionalUsd": 87748.15
+            "count": 6,
+            "notionalUsd": 43727.83
           },
           {
             "distPctLo": -2,
@@ -8080,7 +8062,7 @@
       },
       "short": {
         "count": 214,
-        "notionalUsd": 31187359.06,
+        "notionalUsd": 31177236.79,
         "bands": [
           {
             "distPctLo": 2,
@@ -8097,30 +8079,24 @@
           {
             "distPctLo": 10,
             "distPctHi": 11,
-            "count": 1,
-            "notionalUsd": 148498.6
+            "count": 2,
+            "notionalUsd": 573131.61
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
-            "count": 2,
-            "notionalUsd": 429372.56
+            "count": 1,
+            "notionalUsd": 4739.55
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
-            "count": 1,
-            "notionalUsd": 249.24
+            "count": 2,
+            "notionalUsd": 11064.61
           },
           {
-            "distPctLo": 18,
-            "distPctHi": 19,
-            "count": 1,
-            "notionalUsd": 10815.37
-          },
-          {
-            "distPctLo": 25,
-            "distPctHi": 26,
+            "distPctLo": 24,
+            "distPctHi": 25,
             "count": 2,
             "notionalUsd": 38608.93
           },
@@ -8140,33 +8116,27 @@
             "distPctLo": 30,
             "distPctHi": null,
             "count": 200,
-            "notionalUsd": 30142712.54
+            "notionalUsd": 30132590.27
           }
         ]
       }
     },
     "PUMP": {
       "long": {
-        "count": 90,
-        "notionalUsd": 9724935.74,
+        "count": 91,
+        "notionalUsd": 9725395.79,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 54,
-            "notionalUsd": 8955454.99
+            "count": 57,
+            "notionalUsd": 8967314.3
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
-            "count": 4,
-            "notionalUsd": 19221.69
-          },
-          {
-            "distPctLo": -29,
-            "distPctHi": -28,
-            "count": 1,
-            "notionalUsd": 34174.81
+            "count": 3,
+            "notionalUsd": 41997.24
           },
           {
             "distPctLo": -28,
@@ -8175,8 +8145,8 @@
             "notionalUsd": 150884.73
           },
           {
-            "distPctLo": -26,
-            "distPctHi": -25,
+            "distPctLo": -27,
+            "distPctHi": -26,
             "count": 1,
             "notionalUsd": 804.94
           },
@@ -8187,8 +8157,8 @@
             "notionalUsd": 22849.63
           },
           {
-            "distPctLo": -23,
-            "distPctHi": -22,
+            "distPctLo": -24,
+            "distPctHi": -23,
             "count": 1,
             "notionalUsd": 922.45
           },
@@ -8205,10 +8175,16 @@
             "notionalUsd": 23579.07
           },
           {
+            "distPctLo": -20,
+            "distPctHi": -19,
+            "count": 1,
+            "notionalUsd": 92130
+          },
+          {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 3,
-            "notionalUsd": 96998.94
+            "count": 2,
+            "notionalUsd": 4868.94
           },
           {
             "distPctLo": -16,
@@ -8217,22 +8193,28 @@
             "notionalUsd": 74988.17
           },
           {
+            "distPctLo": -15,
+            "distPctHi": -14,
+            "count": 1,
+            "notionalUsd": 0.1
+          },
+          {
             "distPctLo": -14,
             "distPctHi": -13,
-            "count": 2,
-            "notionalUsd": 22303.55
+            "count": 1,
+            "notionalUsd": 22303.45
           },
           {
             "distPctLo": -13,
             "distPctHi": -12,
-            "count": 1,
-            "notionalUsd": 19724.78
+            "count": 2,
+            "notionalUsd": 43232.71
           },
           {
             "distPctLo": -12,
             "distPctHi": -11,
-            "count": 2,
-            "notionalUsd": 36836.08
+            "count": 1,
+            "notionalUsd": 13328.15
           },
           {
             "distPctLo": -11,
@@ -8253,44 +8235,38 @@
             "notionalUsd": 23199.91
           },
           {
-            "distPctLo": -7,
-            "distPctHi": -6,
-            "count": 3,
-            "notionalUsd": 177976.94
+            "distPctLo": -8,
+            "distPctHi": -7,
+            "count": 1,
+            "notionalUsd": 9768.89
           },
           {
-            "distPctLo": -6,
-            "distPctHi": -5,
-            "count": 2,
-            "notionalUsd": 16643.44
+            "distPctLo": -7,
+            "distPctHi": -6,
+            "count": 4,
+            "notionalUsd": 184851.5
           },
           {
             "distPctLo": -5,
             "distPctHi": -4,
-            "count": 1,
-            "notionalUsd": 10
+            "count": 3,
+            "notionalUsd": 9966.13
           },
           {
             "distPctLo": -4,
             "distPctHi": -3,
             "count": 3,
-            "notionalUsd": 14706.77
-          },
-          {
-            "distPctLo": -3,
-            "distPctHi": -2,
-            "count": 2,
-            "notionalUsd": 1621.39
+            "notionalUsd": 6372.03
           }
         ]
       },
       "short": {
-        "count": 198,
-        "notionalUsd": 21933083.17,
+        "count": 197,
+        "notionalUsd": 21941426.63,
         "bands": [
           {
-            "distPctLo": 3,
-            "distPctHi": 4,
+            "distPctLo": 2,
+            "distPctHi": 3,
             "count": 1,
             "notionalUsd": 11147.87
           },
@@ -8301,26 +8277,32 @@
             "notionalUsd": 2417.57
           },
           {
+            "distPctLo": 6,
+            "distPctHi": 7,
+            "count": 2,
+            "notionalUsd": 46923.05
+          },
+          {
             "distPctLo": 7,
             "distPctHi": 8,
-            "count": 3,
-            "notionalUsd": 46997.27
+            "count": 2,
+            "notionalUsd": 692.38
           },
           {
             "distPctLo": 8,
             "distPctHi": 9,
-            "count": 2,
-            "notionalUsd": 5880.18
+            "count": 1,
+            "notionalUsd": 5262.02
+          },
+          {
+            "distPctLo": 10,
+            "distPctHi": 11,
+            "count": 1,
+            "notionalUsd": 1076.02
           },
           {
             "distPctLo": 11,
             "distPctHi": 12,
-            "count": 1,
-            "notionalUsd": 7019.23
-          },
-          {
-            "distPctLo": 12,
-            "distPctHi": 13,
             "count": 1,
             "notionalUsd": 700
           },
@@ -8331,26 +8313,26 @@
             "notionalUsd": 1642.13
           },
           {
+            "distPctLo": 15,
+            "distPctHi": 16,
+            "count": 2,
+            "notionalUsd": 32871.76
+          },
+          {
             "distPctLo": 16,
             "distPctHi": 17,
-            "count": 5,
-            "notionalUsd": 133176.52
+            "count": 4,
+            "notionalUsd": 310544.76
           },
           {
             "distPctLo": 17,
             "distPctHi": 18,
             "count": 1,
-            "notionalUsd": 210240
-          },
-          {
-            "distPctLo": 18,
-            "distPctHi": 19,
-            "count": 1,
             "notionalUsd": 9989.43
           },
           {
-            "distPctLo": 21,
-            "distPctHi": 22,
+            "distPctLo": 20,
+            "distPctHi": 21,
             "count": 1,
             "notionalUsd": 10757
           },
@@ -8363,8 +8345,8 @@
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 179,
-            "notionalUsd": 18378780.13
+            "count": 178,
+            "notionalUsd": 18393066.8
           }
         ]
       }
@@ -8372,13 +8354,19 @@
     "XMR": {
       "long": {
         "count": 50,
-        "notionalUsd": 10010851.89,
+        "notionalUsd": 9979762.71,
         "bands": [
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 20,
-            "notionalUsd": 5501863.25
+            "count": 18,
+            "notionalUsd": 5433937.18
+          },
+          {
+            "distPctLo": -30,
+            "distPctHi": -29,
+            "count": 2,
+            "notionalUsd": 67926.07
           },
           {
             "distPctLo": -27,
@@ -8395,14 +8383,14 @@
           {
             "distPctLo": -25,
             "distPctHi": -24,
-            "count": 1,
-            "notionalUsd": 2.8
+            "count": 2,
+            "notionalUsd": 4739.25
           },
           {
             "distPctLo": -24,
             "distPctHi": -23,
-            "count": 2,
-            "notionalUsd": 37761.31
+            "count": 1,
+            "notionalUsd": 33024.86
           },
           {
             "distPctLo": -23,
@@ -8417,10 +8405,16 @@
             "notionalUsd": 50517.93
           },
           {
+            "distPctLo": -20,
+            "distPctHi": -19,
+            "count": 1,
+            "notionalUsd": 3028663.75
+          },
+          {
             "distPctLo": -19,
             "distPctHi": -18,
-            "count": 2,
-            "notionalUsd": 3076519.7
+            "count": 1,
+            "notionalUsd": 16766.76
           },
           {
             "distPctLo": -18,
@@ -8461,14 +8455,20 @@
         ]
       },
       "short": {
-        "count": 151,
-        "notionalUsd": 20529874.85,
+        "count": 150,
+        "notionalUsd": 20469327.09,
         "bands": [
+          {
+            "distPctLo": 8,
+            "distPctHi": 9,
+            "count": 1,
+            "notionalUsd": 4983.31
+          },
           {
             "distPctLo": 9,
             "distPctHi": 10,
-            "count": 2,
-            "notionalUsd": 9290.14
+            "count": 1,
+            "notionalUsd": 4306.83
           },
           {
             "distPctLo": 19,
@@ -8485,8 +8485,8 @@
           {
             "distPctLo": 30,
             "distPctHi": null,
-            "count": 147,
-            "notionalUsd": 20316418.83
+            "count": 146,
+            "notionalUsd": 20255871.07
           }
         ]
       }
@@ -8499,20 +8499,20 @@
           {
             "distPctLo": null,
             "distPctHi": -30,
-            "count": 18,
-            "notionalUsd": 1944495.13
+            "count": 19,
+            "notionalUsd": 5671999.51
           },
           {
             "distPctLo": -30,
             "distPctHi": -29,
             "count": 2,
-            "notionalUsd": 3922928.44
+            "notionalUsd": 1295306.96
           },
           {
             "distPctLo": -29,
             "distPctHi": -28,
-            "count": 2,
-            "notionalUsd": 1249665.43
+            "count": 1,
+            "notionalUsd": 149782.52
           },
           {
             "distPctLo": -27,
@@ -8529,26 +8529,14 @@
           {
             "distPctLo": -20,
             "distPctHi": -19,
-            "count": 3,
-            "notionalUsd": 7843.56
-          },
-          {
-            "distPctLo": -19,
-            "distPctHi": -18,
-            "count": 1,
-            "notionalUsd": 2991.65
+            "count": 4,
+            "notionalUsd": 10835.21
           },
           {
             "distPctLo": -18,
             "distPctHi": -17,
-            "count": 1,
-            "notionalUsd": 65254.27
-          },
-          {
-            "distPctLo": -17,
-            "distPctHi": -16,
-            "count": 1,
-            "notionalUsd": 3627.73
+            "count": 2,
+            "notionalUsd": 68882
           },
           {
             "distPctLo": -16,
@@ -8583,32 +8571,20 @@
           {
             "distPctLo": -11,
             "distPctHi": -10,
-            "count": 2,
-            "notionalUsd": 27153.6
-          },
-          {
-            "distPctLo": -10,
-            "distPctHi": -9,
-            "count": 2,
-            "notionalUsd": 39212.4
+            "count": 4,
+            "notionalUsd": 66366
           },
           {
             "distPctLo": -7,
             "distPctHi": -6,
-            "count": 1,
-            "notionalUsd": 6439.78
-          },
-          {
-            "distPctLo": -6,
-            "distPctHi": -5,
-            "count": 1,
-            "notionalUsd": 35403.57
+            "count": 2,
+            "notionalUsd": 41843.35
           }
         ]
       },
       "short": {
         "count": 163,
-        "notionalUsd": 21322547.63,
+        "notionalUsd": 21321006.02,
         "bands": [
           {
             "distPctLo": 16,
@@ -8625,20 +8601,14 @@
           {
             "distPctLo": 25,
             "distPctHi": 26,
-            "count": 1,
-            "notionalUsd": 260024.4
-          },
-          {
-            "distPctLo": 26,
-            "distPctHi": 27,
-            "count": 1,
-            "notionalUsd": 874.21
+            "count": 2,
+            "notionalUsd": 260898.62
           },
           {
             "distPctLo": 30,
             "distPctHi": null,
             "count": 159,
-            "notionalUsd": 21048828.98
+            "notionalUsd": 21047287.37
           }
         ]
       }
@@ -8691,8 +8661,8 @@
             "notionalUsd": 2634.21
           },
           {
-            "distPctLo": -5,
-            "distPctHi": -4,
+            "distPctLo": -6,
+            "distPctHi": -5,
             "count": 1,
             "notionalUsd": 0.34
           }
@@ -8700,7 +8670,7 @@
       },
       "short": {
         "count": 160,
-        "notionalUsd": 18396897.9,
+        "notionalUsd": 18367075.99,
         "bands": [
           {
             "distPctLo": 10,
@@ -8724,7 +8694,7 @@
             "distPctLo": 30,
             "distPctHi": null,
             "count": 157,
-            "notionalUsd": 18322366.64
+            "notionalUsd": 18292544.73
           }
         ]
       }
