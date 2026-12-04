@@ -2,7 +2,8 @@
  * di chart.
  *
  * Meniru tampilan Coinglass "Peta Panas Likuidasi" (candles + heatmap di
- * belakangnya, callout klaster long/short maks) — TAPI isinya POSISI NYATA
+ * belakangnya, callout klaster short maks) — TAPI isinya POSISI NYATA
+ * (4 Des 2026: pill "Long maks" dihapus + legend lama diganti strip indikator ETF Bitcoin, perintah Izka.)
  * Hyperliquid, bukan model. Sejak pivot HL-only (30 Nov 2026, lane 2):
  * model multi-venue lama DIHAPUS TOTAL (lihat "YANG DIHAPUS" di bawah).
  *
@@ -964,6 +965,8 @@
                 events: [],
                 posData: null,     // hasil parseHlPositionsData (cache 5 mnt)
                 posFetchedAt: 0,   // ms terakhir fetch file posisi
+                etfData: null,     // {date, flow, sum7d, aum} ETF BTC (cache 10 mnt)
+                etfFetchedAt: 0,   // ms terakhir fetch ETF
                 posStatus: 'missing', // ok | thin | stale | invalid | missing
                 posCoins: [],      // koin ter-cover file (refresh terakhir)
                 coinCovered: false, // koin chart ada di file posisi
@@ -1146,7 +1149,7 @@
                 S.toggleEl.classList.toggle('is-off', !S.visible);
                 if (S.canvas) S.canvas.style.display = S.visible ? '' : 'none';
                 if (S.pillShortEl) S.pillShortEl.classList.toggle('is-hidden', !S.visible);
-                if (S.pillLongEl) S.pillLongEl.classList.toggle('is-hidden', !S.visible);
+                if (S.pillLongEl) S.pillLongEl.classList.add('is-hidden'); // pill Long maks dimatikan permanen (Izka, 4 Des 2026)
                 if (S.chipsEl) S.chipsEl.style.display = S.visible ? '' : 'none';
                 if (S.legendEl) S.legendEl.classList.toggle('is-off', !S.visible);
             }
@@ -1259,6 +1262,59 @@
                 });
             }
 
+            // Format angka gaya Indonesia: 2336.7 -> "2.336,7".
+            function fmtIdNum(n, dec) {
+                var d = (dec == null) ? 1 : dec;
+                var s = Number(n).toFixed(d);
+                var parts = s.split('.');
+                parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+                return parts.join(',');
+            }
+
+            // "2026-12-03" -> "3 Des 2026".
+            function fmtEtfDate(ds) {
+                var m = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+                var p = String(ds || '').split('-');
+                if (p.length !== 3) return String(ds || '\u2014');
+                var y = parseInt(p[0], 10), mo = parseInt(p[1], 10), d = parseInt(p[2], 10);
+                if (!(y > 0) || mo < 1 || mo > 12 || d < 1) return String(ds || '\u2014');
+                return d + ' ' + m[mo - 1] + ' ' + y;
+            }
+
+            // ETF Bitcoin — aliran dana harian (CoinBoss API, CORS: * jadi
+            // bisa di-fetch langsung dari browser). BUKAN realtime tick:
+            // angka ETF dirilis 1x/hari setelah tutup pasar AS (lengkap
+            // ~09:00-11:00 WIB esok hari); yang ditampilkan = hari aliran
+            // terakhir yang tersedia + sum 7 hari. Cache 10 menit.
+            var ETF_FLOWS_URL = 'https://www.coinboss.com/api/etf/flows?asset=BTC&days=0';
+            function fetchEtfFlows() {
+                var now = Date.now();
+                if (S.etfData && (now - S.etfFetchedAt) < 10 * 60 * 1000) {
+                    return Promise.resolve(S.etfData);
+                }
+                return fetchJson(ETF_FLOWS_URL, { cache: 'no-store' }).then(function (doc) {
+                    var lat = doc && doc.latest ? doc.latest : null;
+                    var parsed = null;
+                    if (lat) {
+                        parsed = {
+                            date: lat.date || '',
+                            flow: num(lat.flow, NaN),
+                            sum7d: num(lat.sum_7d, NaN),
+                            aum: num(lat.aum, NaN)
+                        };
+                    }
+                    S.etfData = parsed;
+                    S.etfFetchedAt = Date.now();
+                    renderLegend();
+                    return parsed;
+                }).catch(function () {
+                    S.etfData = null;
+                    S.etfFetchedAt = Date.now();
+                    renderLegend();
+                    return null;
+                });
+            }
+
             function posUnavailableReason(pos) {
                 if (!pos) return 'file data posisi tidak ada';
                 if (pos.status === 'stale') return 'data posisi Hyperliquid basi (' + (pos.reason || '') + ')';
@@ -1365,6 +1421,7 @@
                 var session = S.session;
                 S.status = 'loading';
                 renderLegend();
+                fetchEtfFlows();
                 var pair = S.pair;
                 var candlesP = (function () {
                     var c = pickCandles();
@@ -1794,7 +1851,10 @@
                     }
                 }
                 var shortRect = placePill(S.pillShortEl, shortCl, 'Short maks', c, cs, plotW, plotH);
-                var longRect = placePill(S.pillLongEl, longCl, 'Long maks', c, cs, plotW, plotH);
+                // Pill "Long maks" dimatikan permanen (Izka, 4 Des 2026):
+                // jangan pernah ditempatkan/ditampilkan lagi.
+                var longRect = null;
+                if (S.pillLongEl) S.pillLongEl.classList.add('is-hidden');
                 // Anti-tabrakan pill-pill — HANYA horizontal: pill tidak
                 // boleh lepas dari garisnya, jadi bila garisnya berdekatan
                 // pill digeser menyamping (bawah ke kiri, lalu ke kanan;
@@ -1909,6 +1969,11 @@
                 });
             }
 
+            // Legend lama (judul + skala warna + meta sampel posisi) DIHAPUS
+            // 4 Des 2026 atas perintah Izka ("ga penting") — diganti strip
+            // indikator ETF Bitcoin. Status heatmap (loading/error) tidak
+            // lagi ditulis di sini, kecuali error tetap disingkat di bawah
+            // strip supaya kegagalan grid tetap kelihatan.
             function renderLegend() {
                 if (!S.legendEl) return;
                 var leg = S.legendEl;
@@ -1916,98 +1981,27 @@
                     leg.innerHTML = '<span class="liq-legend-note">Heatmap mati — nyalakan lewat tombol di kiri atas chart.</span>';
                     return;
                 }
-                if (S.status === 'loading') {
-                    leg.innerHTML = '<span class="liq-legend-note">Memuat peta panas likuidasi…</span>';
-                    return;
+                var etf = S.etfData;
+                var html = '';
+                if (etf && Number.isFinite(etf.flow)) {
+                    var inflow = etf.flow >= 0;
+                    var flowTxt = (inflow ? '+' : '-') + '$' + fmtIdNum(Math.abs(etf.flow), 1) + ' jt';
+                    var sumTxt = Number.isFinite(etf.sum7d)
+                        ? ((etf.sum7d >= 0 ? '+' : '-') + '$' + fmtIdNum(Math.abs(etf.sum7d), 1) + ' jt') : '—';
+                    var aumTxt = Number.isFinite(etf.aum)
+                        ? '$' + fmtIdNum(etf.aum / 1000, 2) + ' M' : '—';
+                    html = '<span class="liq-legend-title">ETF Bitcoin — aliran dana</span>'
+                        + '<span class="etf-flow ' + (inflow ? 'etf-in' : 'etf-out') + '">'
+                        + escapeHtml(fmtEtfDate(etf.date)) + ' · ' + (inflow ? 'INFLOW' : 'OUTFLOW') + ' ' + escapeHtml(flowTxt) + '</span>'
+                        + '<span class="liq-legend-meta">7 hari: ' + escapeHtml(sumTxt) + ' · AUM ' + escapeHtml(aumTxt)
+                        + ' · data harian (bukan tick realtime), diperbarui 1x/hari</span>';
+                } else {
+                    html = '<span class="liq-legend-note">ETF Bitcoin — aliran dana: memuat…</span>';
                 }
-                if (S.status === 'error') {
-                    leg.innerHTML = '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia (' + escapeHtml(S.errorMsg || 'gagal memuat') + '). Chart tetap jalan; coba lagi nanti.</span>';
-                    return;
+                if (S.status === 'error' || S.status === 'unavailable') {
+                    html += '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia (' + escapeHtml(S.errorMsg || 'gagal memuat') + ').</span>';
                 }
-                if (S.status === 'unavailable') {
-                    leg.innerHTML = '<span class="liq-legend-note liq-legend-error">Heatmap tidak tersedia: ' + escapeHtml(S.errorMsg || 'data posisi Hyperliquid tidak tersedia') + '. Chart tetap jalan.</span>';
-                    return;
-                }
-                if (S.status === 'ok' && S.grid) {
-                    // (F-03, lane 4) Kedua label skala memakai SATU basis:
-                    // maxIntensity grid — jangkar skala warna yang sama
-                    // dengan ambang gambar (S.renderThresholdUsd). Dulu
-                    // label kanan memakai klaster maks dalam rentang pill
-                    // (basis berbeda) — di ETH terbalik: "≥ 85% · $1,28 jt
-                    // … ≤ 100% · $133,8 rb" (min > maks). Klaster maks
-                    // tetap tampil di pill, bukan di bar skala.
-                    var maxLabel = (S.grid.maxIntensity > 0)
-                        ? formatUsdCompact(S.grid.maxIntensity) : '$0';
-                    var thrPct = Math.round((S.renderThreshold || 0.85) * 100);
-                    var thrUsd = formatUsdCompact(S.renderThresholdUsd || 0);
-                    // TIDAK ada lagi "Model 1": grid ini BUKAN estimasi dari
-                    // OI — tiap sel = dolar posisi nyata sampel Hyperliquid.
-                    // Ujung kiri bar = ambang gambar (>=85%), BUKAN 0%:
-                    // sel di bawah ambang memang tidak digambar, jadi
-                    // label 0% akan salah.
-                    var pos = S.posData;
-                    var nW = pos && pos.sample ? pos.sample.walletsWithPositions : 0;
-                    var nP = pos && pos.sample ? pos.sample.positionsTotal : 0;
-                    var upd = pos && pos.generatedAtMs ? formatClock(pos.generatedAtMs) : '—';
-                    var meth = pos && pos.method === 'leaderboard-stratified' ? 'leaderboard'
-                        : (pos && pos.method === 'recentTrades-discovery' ? 'recentTrades'
-                        : (pos && pos.method) || 'sampel');
-                    var slTxt = '';
-                    if (pos && pos.stopLoss) {
-                        if (pos.stopLoss.stopLossOrders > 0) {
-                            slTxt = ' · Stop-loss: ' + pos.stopLoss.stopLossOrders + ' order di sampel (belum digambar)';
-                        } else {
-                            slTxt = ' · Stop-loss: 0 order di sampel (tidak digambar)';
-                        }
-                    }
-                    var snapTxt = S.posSnapshotOnly ? ' · Histori < 2 entri — hanya snapshot saat ini' : '';
-                    // Kejujuran cakupan (koreksi koordinator 30 Nov 2026):
-                    // posisi tanpa liquidationPx dieksklusi sampler dari
-                    // array positions dan TIDAK masuk grid — sebutkan
-                    // angkanya bila file melaporkannya (file 30 Nov 2026:
-                    // 83 dari 199 posisi, 41,7%).
-                    var exclTxt = '';
-                    if (pos && pos.sample && Number.isFinite(pos.sample.positionsExcludedNoLiqPx) &&
-                        pos.sample.positionsExcludedNoLiqPx > 0) {
-                        var exclTot = pos.sample.positionsTotal || 0;
-                        exclTxt = ' · ' + pos.sample.positionsExcludedNoLiqPx + ' dari ' + exclTot +
-                            ' posisi tanpa liquidationPx (tidak masuk grid)';
-                    }
-                    // (F-05a, lane 4) Ungkap yang tidak masuk grid: posisi
-                    // snapshot yang liqPx-nya di luar jendela ±35%, dan sel
-                    // histori di luar jendela. Angka-angka ini dihitung
-                    // buildHlGrid (grid.dropped) — dulu hilang karena
-                    // sweepGrid tidak menyalinnya (diperbaiki lane 4).
-                    var dropTxt = '';
-                    if (S.grid && S.grid.dropped) {
-                        var dr = S.grid.dropped;
-                        if (dr.positions > 0) {
-                            dropTxt += ' · ' + dr.positions + ' posisi (' +
-                                formatUsdCompact(dr.positionsUsd) +
-                                ') di luar jendela ±35% (tidak masuk grid)';
-                        }
-                        if (dr.historyCells > 0) {
-                            dropTxt += ' · ' + dr.historyCells + ' sel histori (' +
-                                formatUsdCompact(dr.historyUsd) +
-                                ') di luar jendela (tidak masuk grid)';
-                        }
-                    }
-                    // (F-05b) Bucket catch-all ±31% tidak lagi mematok skala
-                    // warna (maxIntensity mengecualikannya) — ungkapkan
-                    // maksnya supaya tidak ada penjangkaran diam-diam.
-                    var ovfTxt = '';
-                    if (S.grid && S.grid.maxIntensityOverflow > 0) {
-                        ovfTxt = ' · bucket ±31% (catch-all) ' +
-                            formatUsdCompact(S.grid.maxIntensityOverflow) +
-                            ' tidak mematok skala warna';
-                    }
-                    var tip = 'Posisi nyata Hyperliquid: tiap sel = jumlah dolar posisi sampel yang terlikuidasi bila harga menyentuh level itu. Sampel, bukan sensus — angka = porsi Hyperliquid saja, bukan seluruh market ' + S.base + '. Kolom = histori 10 menit + snapshot saat ini di kanan. Hanya klaster di atas ambang ' + thrPct + '% yang digambar.';
-                    leg.innerHTML = '<span class="liq-legend-title" title="' + escapeHtml(tip) + '">Peta Panas Likuidasi · Hyperliquid — posisi nyata</span>'
-                        + '<span class="liq-legend-grad" role="img" aria-label="Skala intensitas: ungu rendah ke kuning tinggi"><span class="liq-legend-min">≥ ' + thrPct + '% · ' + escapeHtml(thrUsd) + '</span><span class="liq-legend-bar"><i style="background:#4c1d95"></i><i style="background:#0d9488"></i><i style="background:#22d3ee"></i><i style="background:#facc15"></i><i style="background:#fde047"></i></span><span class="liq-legend-max">≤ 100% · ' + escapeHtml(maxLabel) + '</span></span>'
-                        + '<span class="liq-legend-meta">Hyperliquid — posisi nyata (sampel ' + nW + ' wallet / ' + nP + ' posisi, ' + escapeHtml(meth) + ', diperbarui ' + escapeHtml(upd) + ') · Angka = porsi Hyperliquid saja, bukan seluruh market ' + escapeHtml(S.base) + slTxt + snapTxt + exclTxt + dropTxt + ovfTxt + '</span>';
-                    return;
-                }
-                leg.innerHTML = '<span class="liq-legend-note">Heatmap belum dimuat.</span>';
+                leg.innerHTML = html;
             }
 
 
@@ -2091,6 +2085,7 @@
                 if (S.visible) {
                     refresh();
                     refreshHl();
+                    fetchEtfFlows();
                     connectForceOrder();
                     S.pollTimer = setInterval(function () { refresh(); }, POLL_MS);
                     S.hlTimer = setInterval(function () { refreshHl(); }, HL_POLL_MS);
@@ -2120,6 +2115,7 @@
                     S.session += 1;
                     refresh();
                     refreshHl();
+                    fetchEtfFlows();
                     connectForceOrder();
                     if (!S.pollTimer) S.pollTimer = setInterval(function () { refresh(); }, POLL_MS);
                     if (!S.hlTimer) S.hlTimer = setInterval(function () { refreshHl(); }, HL_POLL_MS);
